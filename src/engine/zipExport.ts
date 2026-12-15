@@ -6,13 +6,19 @@ const rawDesktopFiles = import.meta.glob('/desktop-app/**/*', {
   eager: true,
 }) as Record<string, string>;
 
+const rawDesktopDotFiles = import.meta.glob('/desktop-app/.github/**/*', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+}) as Record<string, string>;
+
 export interface DesktopSourceFile {
   path: string;
   content: string;
 }
 
 export function getDesktopProjectFiles(): DesktopSourceFile[] {
-  return Object.entries(rawDesktopFiles)
+  return Object.entries({ ...rawDesktopFiles, ...rawDesktopDotFiles })
     .filter(([p]) => !p.includes('__pycache__') && !p.endsWith('.pyc'))
     .map(([p, content]) => ({
       path: p.replace(/^\/desktop-app\//, ''),
