@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import shutil
 import uuid
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional, Sequence
@@ -253,5 +254,5 @@ class SafeActionExecutor:
         if not self.log_file:
             return
         self.log_file.parent.mkdir(parents=True, exist_ok=True)
-        payload = [entry.__dict__ for entry in self.logs]
+        payload = [asdict(entry) for entry in self.logs]
         self.log_file.write_text(json.dumps(payload, indent=2), encoding="utf-8")
