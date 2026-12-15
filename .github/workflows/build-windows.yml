@@ -38,11 +38,11 @@ jobs:
 
       - name: Run unit tests
         working-directory: ${{ steps.locate.outputs.workdir }}
-        run: pytest -v tests/test_organizer.py
+        run: python -m pytest -v tests/test_organizer.py
 
       - name: Package Windows executable
         working-directory: ${{ steps.locate.outputs.workdir }}
-        run: pyinstaller --noconfirm --onefile --windowed --name "MasarFileOrganizer" app/main.py
+        run: python -m PyInstaller --noconfirm --onefile --windowed --paths . --name "MasarFileOrganizer" app/main.py
 
       - name: Upload Windows .exe artifact
         uses: actions/upload-artifact@v4
