@@ -56,11 +56,19 @@ data class ScanProgress(
     val currentPath: String = ""
 )
 
+enum class DuplicateMatchKind {
+    EXACT_SHA256,
+    SIMILAR_VISUAL,
+    SIMILAR_NAME
+}
+
 data class DuplicateGroup(
     val sha256: String,
     val sizeBytes: Long,
     val keptFile: FileRecord,
-    val candidates: List<FileRecord>
+    val candidates: List<FileRecord>,
+    val matchKind: DuplicateMatchKind = DuplicateMatchKind.EXACT_SHA256,
+    val similarityPercent: Int = 100
 )
 
 data class ImageQualityReport(
@@ -72,10 +80,14 @@ data class ImageQualityReport(
     val isLowResolution: Boolean,
     val isBlurry: Boolean,
     val isTinyFile: Boolean,
-    val reasons: List<String>
+    val reasons: List<String>,
+    val mediaType: FileCategory = FileCategory.IMAGES,
+    val durationMs: Long = 0L,
+    val bitrateKbps: Int = 0,
+    val isLowBitrate: Boolean = false
 ) {
     val isFlagged: Boolean
-        get() = isLowResolution || isBlurry || isTinyFile
+        get() = isLowResolution || isBlurry || isTinyFile || isLowBitrate
 }
 
 data class PlannedAction(

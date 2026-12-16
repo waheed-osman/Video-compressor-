@@ -1,6 +1,8 @@
 package com.masar.organizer.core
 
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import java.io.File
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -38,6 +40,38 @@ object ImageQualityAnalyzer {
         return max(0.0, sumSq / count - mean * mean)
     }
 
+    private fun computeBitmapSharpness(bmp: Bitmap): Double {
+        val maxDim = max(bmp.width, bmp.height)
+        val working = if (maxDim > 360) {
+            val scale = 360f / maxDim.toFloat()
+            Bitmap.createScaledBitmap(
+                bmp,
+                max(3, (bmp.width * scale).roundToInt()),
+                max(3, (bmp.height * scale).roundToInt()),
+                true
+            )
+        } else {
+            bmp
+        }
+
+        return try {
+            val w = working.width
+            val h = working.height
+            val pixels = IntArray(w * h)
+            working.getPixels(pixels, 0, w, 0, 0, w, h)
+            val gray = IntArray(w * h) { i ->
+                val c = pixels[i]
+                val r = (c shr 16) and 0xFF
+                val g = (c shr 8) and 0xFF
+                val b = c and 0xFF
+                (0.299 * r + 0.587 * g + 0.114 * b).toInt()
+            }
+            computeLaplacianVariance(gray, w, h)
+        } finally {
+            if (working !== bmp) working.recycle()
+        }
+    }
+
     fun evaluateMetrics(
         file: FileRecord,
         width: Int,
@@ -68,7 +102,53 @@ object ImageQualityAnalyzer {
             isLowResolution = isLowRes,
             isBlurry = isBlurry,
             isTinyFile = isTiny,
-            reasons = reasons
+            reasons = reasons,
+            mediaType = FileCategory.IMAGES
+        )
+    }
+
+    fun evaluateVideoMetrics(
+        file: FileRecord,
+        width: Int,
+        height: Int,
+        durationMs: Long,
+        bitrateKbps: Int,
+        sharpnessScore: Double,
+        minWidth: Int = 640,
+        minHeight: Int = 360,
+        minBitrateKbps: Int = 450,
+        minSharpness: Double = 55.0,
+        minSizeBytes: Long = 102_400L
+    ): ImageQualityReport {
+        val roundedSharpness = (sharpnessScore * 10.0).roundToInt() / 10.0
+        val ratio = ((width.toDouble() / max(height, 1).toDouble()) * 100.0).roundToInt() / 100.0
+        val shortEdge = kotlin.math.min(width, height)
+        val longEdge = max(width, height)
+        val isLowRes = longEdge < minWidth || shortEdge < minHeight
+        val isBlurry = sharpnessScore > 0.0 && roundedSharpness < minSharpness
+        val isLowBitrate = bitrateKbps in 1 until minBitrateKbps
+        val isTiny = file.sizeBytes < minSizeBytes
+
+        val reasons = mutableListOf<String>()
+        if (isLowRes) reasons.add("Low video resolution (${width}x${height})")
+        if (isLowBitrate) reasons.add("Low bitrate (${bitrateKbps} kbps < ${minBitrateKbps} kbps)")
+        if (isBlurry) reasons.add("Soft/blurry frame ($roundedSharpness < $minSharpness)")
+        if (isTiny) reasons.add("Tiny clip (${file.sizeBytes / 1024} KB)")
+
+        return ImageQualityReport(
+            file = file,
+            width = width,
+            height = height,
+            sharpnessScore = roundedSharpness,
+            aspectRatio = ratio,
+            isLowResolution = isLowRes,
+            isBlurry = isBlurry,
+            isTinyFile = isTiny,
+            reasons = reasons,
+            mediaType = FileCategory.VIDEOS,
+            durationMs = durationMs,
+            bitrateKbps = bitrateKbps,
+            isLowBitrate = isLowBitrate
         )
     }
 
@@ -96,18 +176,7 @@ object ImageQualityAnalyzer {
         val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
         val bmp = BitmapFactory.decodeFile(target.path, decodeOpts) ?: return null
         return try {
-            val w = bmp.width
-            val h = bmp.height
-            val pixels = IntArray(w * h)
-            bmp.getPixels(pixels, 0, w, 0, 0, w, h)
-            val gray = IntArray(w * h) { i ->
-                val c = pixels[i]
-                val r = (c shr 16) and 0xFF
-                val g = (c shr 8) and 0xFF
-                val b = c and 0xFF
-                (0.299 * r + 0.587 * g + 0.114 * b).toInt()
-            }
-            val sharpness = computeLaplacianVariance(gray, w, h)
+            val sharpness = computeBitmapSharpness(bmp)
             evaluateMetrics(
                 file = file,
                 width = origW,
@@ -120,6 +189,61 @@ object ImageQualityAnalyzer {
             )
         } finally {
             bmp.recycle()
+        }
+    }
+
+    fun inspectAndroidVideo(
+        file: FileRecord,
+        minWidth: Int = 640,
+        minHeight: Int = 360,
+        minBitrateKbps: Int = 450,
+        minSharpness: Double = 55.0
+    ): ImageQualityReport? {
+        val target = File(file.path)
+        if (!target.exists()) return null
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(target.path)
+            val w = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val h = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val metaBitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
+            if (w <= 0 || h <= 0) return null
+
+            val bitrateKbps = if (metaBitrate > 0) {
+                metaBitrate / 1000
+            } else if (durationMs > 500L) {
+                ((file.sizeBytes * 8L) / durationMs).toInt()
+            } else 0
+
+            val probeTimeUs = if (durationMs > 2_000L) 1_000_000L else (durationMs * 400L)
+            val frame = retriever.getFrameAtTime(probeTimeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+
+            val sharpness = if (frame != null) {
+                try {
+                    computeBitmapSharpness(frame)
+                } finally {
+                    frame.recycle()
+                }
+            } else 0.0
+
+            evaluateVideoMetrics(
+                file = file,
+                width = w,
+                height = h,
+                durationMs = durationMs,
+                bitrateKbps = bitrateKbps,
+                sharpnessScore = sharpness,
+                minWidth = minWidth,
+                minHeight = minHeight,
+                minBitrateKbps = minBitrateKbps,
+                minSharpness = minSharpness
+            )
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { retriever.release() }
         }
     }
 }

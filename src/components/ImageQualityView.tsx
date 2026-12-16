@@ -26,12 +26,20 @@ export const ImageQualityView: React.FC<ImageQualityViewProps> = ({
   analyzing,
 }) => {
   const t = UI_COPY[lang];
+  const isAr = lang === 'ar';
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [filterMode, setFilterMode] = useState<'all' | 'flagged'>('all');
+  const [sortOrder, setSortOrder] = useState<'weakest' | 'lowest_res' | 'smallest' | 'largest'>('weakest');
 
   const flaggedReports = reports.filter((r) => r.isFlagged);
   const healthyReports = reports.filter((r) => !r.isFlagged);
-  const visibleReports = filterMode === 'flagged' ? flaggedReports : reports;
+  const baseList = filterMode === 'flagged' ? flaggedReports : reports;
+  const visibleReports = [...baseList].sort((a, b) => {
+    if (sortOrder === 'lowest_res') return a.width * a.height - b.width * b.height;
+    if (sortOrder === 'smallest') return a.file.sizeBytes - b.file.sizeBytes;
+    if (sortOrder === 'largest') return b.file.sizeBytes - a.file.sizeBytes;
+    return a.sharpnessScore - b.sharpnessScore;
+  });
 
   useEffect(() => {
     if (!selectedId && reports.length > 0) {
@@ -169,7 +177,17 @@ export const ImageQualityView: React.FC<ImageQualityViewProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-4 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+        <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 dark:text-slate-400 tabular-nums">
+          <select
+            value={sortOrder}
+            onChange={(e) => setSortOrder(e.target.value as 'weakest' | 'lowest_res' | 'smallest' | 'largest')}
+            className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+          >
+            <option value="weakest">{isAr ? 'الأضعف جودة أولاً' : 'Sort: Weakest Quality'}</option>
+            <option value="lowest_res">{isAr ? 'الأقل دقة أولاً' : 'Sort: Lowest Resolution'}</option>
+            <option value="smallest">{isAr ? 'الأصغر حجماً' : 'Sort: Smallest'}</option>
+            <option value="largest">{isAr ? 'الأكبر حجماً' : 'Sort: Largest'}</option>
+          </select>
           <span>
             {t.quality.flaggedCount}: <strong className="text-amber-600 dark:text-amber-400">{flaggedReports.length}</strong>
           </span>

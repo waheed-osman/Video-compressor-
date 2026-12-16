@@ -1,6 +1,6 @@
-import React from 'react';
-import { Check, CopyCheck, Trash2 } from 'lucide-react';
-import { DuplicateGroup, KeepRule, Language } from '../types/organizer';
+import React, { useMemo, useState } from 'react';
+import { Check, CopyCheck, Film, Image as ImageIcon, Trash2 } from 'lucide-react';
+import { DuplicateGroup, FileCategory, KeepRule, Language } from '../types/organizer';
 import { formatBytes } from '../engine/classifier';
 import { UI_COPY } from '../i18n/translations';
 
@@ -24,7 +24,20 @@ export const DuplicatesView: React.FC<DuplicatesViewProps> = ({
   onOverrideMaster,
 }) => {
   const t = UI_COPY[lang];
-  const reclaimableBytes = groups.reduce(
+  const isAr = lang === 'ar';
+  const [catFilter, setCatFilter] = useState<'all' | FileCategory>('all');
+  const [sortBy, setSortBy] = useState<'savings' | 'largest' | 'copies'>('savings');
+
+  const filteredGroups = useMemo(() => {
+    const filtered = groups.filter((g) => (catFilter === 'all' ? true : g.keptFile.category === catFilter));
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'largest') return b.sizeBytes - a.sizeBytes;
+      if (sortBy === 'copies') return b.allFiles.length - a.allFiles.length;
+      return b.sizeBytes * b.candidates.length - a.sizeBytes * a.candidates.length;
+    });
+  }, [groups, catFilter, sortBy]);
+
+  const reclaimableBytes = filteredGroups.reduce(
     (sum, grp) => sum + grp.sizeBytes * grp.candidates.length,
     0,
   );
@@ -70,12 +83,42 @@ export const DuplicatesView: React.FC<DuplicatesViewProps> = ({
         </div>
       </div>
 
+      {/* Filter & Sort Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(['all', 'Images', 'Videos', 'Documents'] as const).map((cat) => (
+            <button
+              key={cat}
+              type="button"
+              onClick={() => setCatFilter(cat)}
+              className={`px-3 py-1.5 text-xs font-medium rounded-lg border cursor-pointer ${
+                catFilter === cat
+                  ? 'border-blue-600 bg-blue-600 text-white'
+                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300'
+              }`}
+            >
+              {cat === 'all' ? (isAr ? 'الكل' : 'All') : t.categoryNames[cat]}
+            </button>
+          ))}
+        </div>
+
+        <select
+          value={sortBy}
+          onChange={(e) => setSortBy(e.target.value as 'savings' | 'largest' | 'copies')}
+          className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-800 dark:text-slate-200"
+        >
+          <option value="savings">{isAr ? 'الأكثر توفيراً للمساحة' : 'Sort: Most Savings'}</option>
+          <option value="largest">{isAr ? 'الأكبر حجماً' : 'Sort: Largest File'}</option>
+          <option value="copies">{isAr ? 'الأكثر نسخاً' : 'Sort: Most Copies'}</option>
+        </select>
+      </div>
+
       {/* Two-Stage Detection Summary */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
           <div className="text-xs text-slate-500 dark:text-slate-400">{t.duplicates.groupsFound}</div>
           <div className="mt-1 text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-slate-100">
-            {groups.length}
+            {filteredGroups.length}
           </div>
         </div>
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4">
@@ -90,14 +133,14 @@ export const DuplicatesView: React.FC<DuplicatesViewProps> = ({
         </div>
       </div>
 
-      {/* Duplicate Groups */}
-      {groups.length === 0 ? (
+      {/* Duplicate Groups with Thumbnails */}
+      {filteredGroups.length === 0 ? (
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center text-sm text-slate-500 dark:text-slate-400">
           {t.duplicates.noDuplicates}
         </div>
       ) : (
         <div className="space-y-4">
-          {groups.map((grp) => (
+          {filteredGroups.map((grp) => (
             <div
               key={grp.id}
               className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
@@ -117,32 +160,52 @@ export const DuplicatesView: React.FC<DuplicatesViewProps> = ({
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {grp.allFiles.map((file) => {
                   const isKept = file.id === grp.keptFile.id;
+                  const thumbUrl = file.imageProfile?.sourceImageUrl;
                   return (
                     <div
                       key={file.id}
                       className="px-4 py-3 flex flex-wrap items-center justify-between gap-3"
                     >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 text-sm font-medium text-slate-900 dark:text-slate-100">
-                          {isKept ? (
-                            <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      <div className="flex items-center gap-3 min-w-0 flex-1">
+                        <div className="w-12 h-10 rounded-md overflow-hidden bg-slate-100 dark:bg-slate-800 shrink-0 flex items-center justify-center border border-slate-200 dark:border-slate-700">
+                          {thumbUrl ? (
+                            <img
+                              src={thumbUrl}
+                              alt={file.name}
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          ) : file.category === 'Videos' ? (
+                            <Film className="w-4 h-4 text-blue-500" />
+                          ) : file.category === 'Images' ? (
+                            <ImageIcon className="w-4 h-4 text-emerald-500" />
                           ) : (
-                            <Trash2 className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                            <CopyCheck className="w-4 h-4 text-slate-400" />
                           )}
-                          <span>{file.name}</span>
-                          <span className="text-slate-300 dark:text-slate-700">·</span>
-                          <span
-                            className={`text-xs font-medium ${
-                              isKept
-                                ? 'text-emerald-700 dark:text-emerald-400'
-                                : 'text-amber-700 dark:text-amber-400'
-                            }`}
-                          >
-                            {isKept ? t.duplicates.masterCopy : t.duplicates.duplicateCandidate}
-                          </span>
                         </div>
-                        <div className="mt-0.5 text-xs font-mono text-slate-500 dark:text-slate-400 truncate" dir="ltr">
-                          {file.path} · {new Date(file.modifiedAt).toISOString().slice(0, 16).replace('T', ' ')}
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2 text-sm font-medium text-slate-900 dark:text-slate-100">
+                            {isKept ? (
+                              <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                            ) : (
+                              <Trash2 className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                            )}
+                            <span className="truncate">{file.name}</span>
+                            <span className="text-slate-300 dark:text-slate-700">·</span>
+                            <span
+                              className={`text-xs font-medium shrink-0 ${
+                                isKept
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-amber-700 dark:text-amber-400'
+                              }`}
+                            >
+                              {isKept ? t.duplicates.masterCopy : t.duplicates.duplicateCandidate}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-xs font-mono text-slate-500 dark:text-slate-400 truncate" dir="ltr">
+                            {file.path} · {new Date(file.modifiedAt).toISOString().slice(0, 16).replace('T', ' ')}
+                          </div>
                         </div>
                       </div>
 

@@ -1,9 +1,12 @@
 package com.masar.organizer.ui
 
 import android.app.Application
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.masar.organizer.core.ActionExecutor
@@ -24,8 +27,9 @@ import com.masar.organizer.core.MediaStoreScanner
 import com.masar.organizer.core.PlannedAction
 import com.masar.organizer.core.ScanProgress
 import com.masar.organizer.core.VideoCompressionPreset
-import com.masar.organizer.core.VideoCompressionResult
 import com.masar.organizer.core.VideoCompressor
+import com.masar.organizer.core.VideoQueueItem
+import com.masar.organizer.core.VideoQueueStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +37,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 enum class ScanState { IDLE, SCANNING, PAUSED, COMPLETED, CANCELLED }
 
@@ -42,6 +48,7 @@ class OrganizerViewModel(application: Application) : AndroidViewModel(applicatio
     @Suppress("DEPRECATION")
     private val externalRoot: File = Environment.getExternalStorageDirectory()
     private val trashFolder: File = File(externalRoot, ".MasarTrash")
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val _language = MutableStateFlow(AppLanguage.AR)
     val language: StateFlow<AppLanguage> = _language.asStateFlow()
@@ -106,33 +113,28 @@ class OrganizerViewModel(application: Application) : AndroidViewModel(applicatio
     private val _logs = MutableStateFlow<List<ExecutionLogEntry>>(emptyList())
     val logs: StateFlow<List<ExecutionLogEntry>> = _logs.asStateFlow()
 
-    // Video Compression state
-    private val _selectedVideoUri = MutableStateFlow<Uri?>(null)
-    val selectedVideoUri: StateFlow<Uri?> = _selectedVideoUri.asStateFlow()
+    // Batch Video Compression state (multi-video + full folder + thumbnails + original audio)
+    private val _videoQueue = MutableStateFlow<List<VideoQueueItem>>(emptyList())
+    val videoQueue: StateFlow<List<VideoQueueItem>> = _videoQueue.asStateFlow()
 
-    private val _selectedVideoName = MutableStateFlow("")
-    val selectedVideoName: StateFlow<String> = _selectedVideoName.asStateFlow()
-
-    private val _selectedVideoSize = MutableStateFlow(0L)
-    val selectedVideoSize: StateFlow<Long> = _selectedVideoSize.asStateFlow()
+    private val _videoThumbnails = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
+    val videoThumbnails: StateFlow<Map<String, Bitmap>> = _videoThumbnails.asStateFlow()
 
     private val _compressionPreset = MutableStateFlow(VideoCompressionPreset.BALANCED_720P)
     val compressionPreset: StateFlow<VideoCompressionPreset> = _compressionPreset.asStateFlow()
 
-    private val _removeAudio = MutableStateFlow(false)
-    val removeAudio: StateFlow<Boolean> = _removeAudio.asStateFlow()
+    // Default ON: Always preserve original video audio unless explicitly disabled
+    private val _keepOriginalAudio = MutableStateFlow(true)
+    val keepOriginalAudio: StateFlow<Boolean> = _keepOriginalAudio.asStateFlow()
 
-    private val _isCompressing = MutableStateFlow(false)
-    val isCompressing: StateFlow<Boolean> = _isCompressing.asStateFlow()
+    // Default 2 simultaneous hardware compression workers (1..3)
+    private val _maxConcurrentCompressions = MutableStateFlow(2)
+    val maxConcurrentCompressions: StateFlow<Int> = _maxConcurrentCompressions.asStateFlow()
 
-    private val _compressionProgress = MutableStateFlow(0)
-    val compressionProgress: StateFlow<Int> = _compressionProgress.asStateFlow()
+    private val _isBatchCompressing = MutableStateFlow(false)
+    val isBatchCompressing: StateFlow<Boolean> = _isBatchCompressing.asStateFlow()
 
-    private val _compressionResult = MutableStateFlow<VideoCompressionResult?>(null)
-    val compressionResult: StateFlow<VideoCompressionResult?> = _compressionResult.asStateFlow()
-
-    private val _compressionError = MutableStateFlow<String?>(null)
-    val compressionError: StateFlow<String?> = _compressionError.asStateFlow()
+    private val activeCancelFns = ConcurrentHashMap<String, () -> Unit>()
 
     // PIN App Lock & Private Vault state
     private val _hasPin = MutableStateFlow(AppLockManager.hasPin(appContext))
@@ -153,7 +155,6 @@ class OrganizerViewModel(application: Application) : AndroidViewModel(applicatio
     private val _manualOverrides = MutableStateFlow<Map<String, String>>(emptyMap())
 
     private var scanner: FileScanner? = null
-    private var cancelCompressionFn: (() -> Unit)? = null
 
     fun clearStatusMessage() {
         _statusMessage.value = null
@@ -235,7 +236,6 @@ class OrganizerViewModel(application: Application) : AndroidViewModel(applicatio
 
             if (_scanState.value == ScanState.CANCELLED) return@launch
 
-            // Merge with MediaStore discovery so photos, videos, and audio are found even without All-Files permission
             val mediaFiles = withContext(Dispatchers.IO) {
                 MediaStoreScanner.queryMediaFiles(appContext, exclSet)
             }
@@ -253,14 +253,21 @@ class OrganizerViewModel(application: Application) : AndroidViewModel(applicatio
 
             _files.value = found
             val dups = withContext(Dispatchers.IO) {
-                Deduplicator.findDuplicates(found, _keepRule.value, null, _manualOverrides.value)
+                val exact = Deduplicator.findDuplicates(found, _keepRule.value, null, _manualOverrides.value)
+                val exactIds = exact.flatMap { listOf(it.keptFile.id) + it.candidates.map { c -> c.id } }.toSet()
+                val similar = Deduplicator.findSimilarGroups(found, exactIds, _keepRule.value, null, _manualOverrides.value)
+                exact + similar
             }
             _duplicates.value = dups
 
             val qReports = withContext(Dispatchers.IO) {
-                found.filter { it.category == FileCategory.IMAGES }
-                    .take(120)
+                val imgReports = found.filter { it.category == FileCategory.IMAGES }
+                    .take(150)
                     .mapNotNull { ImageQualityAnalyzer.inspectAndroidImage(it) }
+                val vidReports = found.filter { it.category == FileCategory.VIDEOS }
+                    .take(80)
+                    .mapNotNull { ImageQualityAnalyzer.inspectAndroidVideo(it) }
+                imgReports + vidReports
             }
             _qualityReports.value = qReports
             _actions.value = ActionExecutor.buildActionPlan(
@@ -273,12 +280,28 @@ class OrganizerViewModel(application: Application) : AndroidViewModel(applicatio
             )
             _scanState.value = ScanState.COMPLETED
 
+            // Preload video thumbnails for discovered videos in background
+            loadThumbnailsForScannedVideos(found.filter { it.category == FileCategory.VIDEOS }.take(80))
+
             if (found.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
                 _statusMessage.value = if (_language.value == AppLanguage.AR) {
                     "لم يتم العثور على ملفات. فعّل صلاحية «الوصول لجميع الملفات» بالأعلى أولاً."
                 } else {
                     "No files discovered yet. Grant All Files Access above first."
                 }
+            }
+        }
+    }
+
+    private fun loadThumbnailsForScannedVideos(videos: List<FileRecord>) {
+        if (videos.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            for (rec in videos) {
+                val uri = Uri.fromFile(File(rec.path))
+                val key = uri.toString()
+                if (_videoThumbnails.value.containsKey(key)) continue
+                val bmp = VideoCompressor.extractThumbnail(appContext, uri) ?: continue
+                _videoThumbnails.value = _videoThumbnails.value + (key to bmp)
             }
         }
     }
@@ -303,7 +326,10 @@ class OrganizerViewModel(application: Application) : AndroidViewModel(applicatio
         if (currentFiles.isEmpty()) return
         viewModelScope.launch {
             val dups = withContext(Dispatchers.IO) {
-                Deduplicator.findDuplicates(currentFiles, _keepRule.value, null, _manualOverrides.value)
+                val exact = Deduplicator.findDuplicates(currentFiles, _keepRule.value, null, _manualOverrides.value)
+                val exactIds = exact.flatMap { listOf(it.keptFile.id) + it.candidates.map { c -> c.id } }.toSet()
+                val similar = Deduplicator.findSimilarGroups(currentFiles, exactIds, _keepRule.value, null, _manualOverrides.value)
+                exact + similar
             }
             _duplicates.value = dups
             rebuildPlan()
@@ -319,6 +345,12 @@ class OrganizerViewModel(application: Application) : AndroidViewModel(applicatio
             structure = _folderStructure.value,
             deletionMode = _deletionMode.value
         )
+    }
+
+    fun markActionApprovedByFile(fileId: String) {
+        _actions.value = _actions.value.map { act ->
+            if (act.id.endsWith(fileId)) act.copy(approved = true, rejected = false) else act
+        }
     }
 
     fun toggleActionApproval(actionId: String) {
@@ -358,61 +390,235 @@ class OrganizerViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    // --- Video Compression ---
-
-    fun selectVideoForCompression(uri: Uri, displayName: String) {
-        _selectedVideoUri.value = uri
-        _selectedVideoName.value = displayName
-        _compressionResult.value = null
-        _compressionError.value = null
-        val (size, _) = VideoCompressor.probeVideoSizeAndDuration(appContext, uri)
-        _selectedVideoSize.value = size
-    }
-
-    fun selectScannedVideo(record: FileRecord) {
-        selectVideoForCompression(Uri.fromFile(File(record.path)), record.name)
-    }
+    // --- Batch Multi-Video & Folder Compression ---
 
     fun setCompressionPreset(preset: VideoCompressionPreset) {
         _compressionPreset.value = preset
     }
 
-    fun setRemoveAudio(remove: Boolean) {
-        _removeAudio.value = remove
+    fun setKeepOriginalAudio(keep: Boolean) {
+        _keepOriginalAudio.value = keep
     }
 
-    fun startVideoCompression() {
-        val uri = _selectedVideoUri.value ?: return
-        val name = _selectedVideoName.value.ifEmpty { "video.mp4" }
-        _isCompressing.value = true
-        _compressionProgress.value = 0
-        _compressionResult.value = null
-        _compressionError.value = null
+    fun setMaxConcurrentCompressions(count: Int) {
+        _maxConcurrentCompressions.value = count.coerceIn(1, 3)
+    }
 
-        cancelCompressionFn = VideoCompressor.compress(
-            context = appContext,
-            inputUri = uri,
-            inputName = name,
-            preset = _compressionPreset.value,
-            removeAudio = _removeAudio.value,
-            onProgress = { pct -> _compressionProgress.value = pct },
-            onSuccess = { res ->
-                _isCompressing.value = false
-                _compressionProgress.value = 100
-                _compressionResult.value = res
-            },
-            onError = { err ->
-                _isCompressing.value = false
-                _compressionError.value = err
+    fun addVideoUrisToQueue(uris: List<Uri>, folderName: String? = null) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            val existingUris = _videoQueue.value.map { it.uri.toString() }.toMutableSet()
+            val addedItems = withContext(Dispatchers.IO) {
+                uris.mapNotNull { uri ->
+                    val uriStr = uri.toString()
+                    if (!existingUris.add(uriStr)) return@mapNotNull null
+                    val name = VideoCompressor.extractDisplayName(appContext, uri)
+                    val probe = VideoCompressor.probeVideoMetadata(appContext, uri)
+                    VideoQueueItem(
+                        id = UUID.randomUUID().toString(),
+                        uri = uri,
+                        name = name,
+                        folderName = folderName,
+                        originalBytes = probe.sizeBytes,
+                        durationMs = probe.durationMs,
+                        width = probe.width,
+                        height = probe.height
+                    )
+                }
             }
-        )
+            if (addedItems.isNotEmpty()) {
+                _videoQueue.value = _videoQueue.value + addedItems
+                extractThumbnailsForItems(addedItems)
+            }
+        }
     }
 
-    fun cancelVideoCompression() {
-        cancelCompressionFn?.invoke()
-        cancelCompressionFn = null
-        _isCompressing.value = false
-        _compressionProgress.value = 0
+    fun addFolderTreeToQueue(treeUri: Uri, autoStart: Boolean = false) {
+        viewModelScope.launch {
+            val (folderName, foundPairs) = withContext(Dispatchers.IO) {
+                VideoCompressor.scanFolderTreeVideos(appContext, treeUri)
+            }
+            if (foundPairs.isEmpty()) return@launch
+            val existingUris = _videoQueue.value.map { it.uri.toString() }.toMutableSet()
+            val addedItems = withContext(Dispatchers.IO) {
+                foundPairs.mapNotNull { (uri, name) ->
+                    if (!existingUris.add(uri.toString())) return@mapNotNull null
+                    val probe = VideoCompressor.probeVideoMetadata(appContext, uri)
+                    VideoQueueItem(
+                        id = UUID.randomUUID().toString(),
+                        uri = uri,
+                        name = name,
+                        folderName = folderName,
+                        originalBytes = probe.sizeBytes,
+                        durationMs = probe.durationMs,
+                        width = probe.width,
+                        height = probe.height
+                    )
+                }
+            }
+            if (addedItems.isNotEmpty()) {
+                _videoQueue.value = _videoQueue.value + addedItems
+                extractThumbnailsForItems(addedItems)
+                if (autoStart && !_isBatchCompressing.value) {
+                    startBatchCompression()
+                }
+            }
+        }
+    }
+
+    fun addScannedVideoToQueue(record: FileRecord) {
+        addScannedVideosBatch(listOf(record), folderName = File(record.path).parentFile?.name)
+    }
+
+    fun addScannedFolderVideosToQueue(folderPath: String, records: List<FileRecord>, autoStart: Boolean = false) {
+        val folderName = File(folderPath).name.ifBlank { null }
+        addScannedVideosBatch(records, folderName = folderName, autoStart = autoStart)
+    }
+
+    fun addScannedVideosBatch(
+        records: List<FileRecord>,
+        folderName: String? = null,
+        autoStart: Boolean = false
+    ) {
+        if (records.isEmpty()) return
+        viewModelScope.launch {
+            val existingUris = _videoQueue.value.map { it.uri.toString() }.toMutableSet()
+            val addedItems = withContext(Dispatchers.IO) {
+                records.mapNotNull { rec ->
+                    val uri = Uri.fromFile(File(rec.path))
+                    if (!existingUris.add(uri.toString())) return@mapNotNull null
+                    val probe = VideoCompressor.probeVideoMetadata(appContext, uri)
+                    VideoQueueItem(
+                        id = UUID.randomUUID().toString(),
+                        uri = uri,
+                        name = rec.name,
+                        folderName = folderName ?: File(rec.path).parentFile?.name,
+                        originalBytes = if (probe.sizeBytes > 0L) probe.sizeBytes else rec.sizeBytes,
+                        durationMs = probe.durationMs,
+                        width = probe.width,
+                        height = probe.height
+                    )
+                }
+            }
+            if (addedItems.isNotEmpty()) {
+                _videoQueue.value = _videoQueue.value + addedItems
+                extractThumbnailsForItems(addedItems)
+                if (autoStart && !_isBatchCompressing.value) {
+                    startBatchCompression()
+                }
+            }
+        }
+    }
+
+    private fun extractThumbnailsForItems(items: List<VideoQueueItem>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            for (item in items) {
+                val key = item.uri.toString()
+                if (_videoThumbnails.value.containsKey(key)) continue
+                val bmp = VideoCompressor.extractThumbnail(appContext, item.uri) ?: continue
+                _videoThumbnails.value = _videoThumbnails.value + (key to bmp)
+            }
+        }
+    }
+
+    fun removeQueueItem(itemId: String) {
+        activeCancelFns.remove(itemId)?.invoke()
+        _videoQueue.value = _videoQueue.value.filterNot { it.id == itemId }
+        if (activeCancelFns.isEmpty() && _videoQueue.value.none { it.status == VideoQueueStatus.QUEUED }) {
+            _isBatchCompressing.value = false
+        }
+    }
+
+    fun clearCompletedQueue() {
+        _videoQueue.value = _videoQueue.value.filterNot {
+            it.status == VideoQueueStatus.COMPLETED ||
+                it.status == VideoQueueStatus.FAILED ||
+                it.status == VideoQueueStatus.CANCELLED
+        }
+    }
+
+    fun startBatchCompression() {
+        // Re-queue failed or cancelled items if user clicks Compress again
+        _videoQueue.value = _videoQueue.value.map { item ->
+            if (item.status == VideoQueueStatus.FAILED || item.status == VideoQueueStatus.CANCELLED) {
+                item.copy(status = VideoQueueStatus.QUEUED, progressPct = 0, errorMessage = null)
+            } else {
+                item
+            }
+        }
+        if (_videoQueue.value.none { it.status == VideoQueueStatus.QUEUED || it.status == VideoQueueStatus.COMPRESSING }) {
+            return
+        }
+        _isBatchCompressing.value = true
+        mainHandler.post { pumpBatchQueue() }
+    }
+
+    private fun pumpBatchQueue() {
+        val limit = _maxConcurrentCompressions.value.coerceIn(1, 3)
+        while (activeCancelFns.size < limit) {
+            val next = _videoQueue.value.firstOrNull { it.status == VideoQueueStatus.QUEUED } ?: break
+            updateQueueItem(next.id) {
+                it.copy(status = VideoQueueStatus.COMPRESSING, progressPct = 0, errorMessage = null)
+            }
+
+            val cancelFn = VideoCompressor.compress(
+                context = appContext,
+                inputUri = next.uri,
+                inputName = next.name,
+                folderName = next.folderName,
+                preset = _compressionPreset.value,
+                keepOriginalAudio = _keepOriginalAudio.value,
+                onProgress = { pct ->
+                    updateQueueItem(next.id) { item ->
+                        if (item.status == VideoQueueStatus.COMPRESSING) item.copy(progressPct = pct) else item
+                    }
+                },
+                onSuccess = { res ->
+                    activeCancelFns.remove(next.id)
+                    updateQueueItem(next.id) { item ->
+                        item.copy(
+                            status = VideoQueueStatus.COMPLETED,
+                            progressPct = 100,
+                            result = res
+                        )
+                    }
+                    mainHandler.post { pumpBatchQueue() }
+                },
+                onError = { err ->
+                    activeCancelFns.remove(next.id)
+                    updateQueueItem(next.id) { item ->
+                        item.copy(
+                            status = VideoQueueStatus.FAILED,
+                            errorMessage = err
+                        )
+                    }
+                    mainHandler.post { pumpBatchQueue() }
+                }
+            )
+            activeCancelFns[next.id] = cancelFn
+        }
+
+        val stillPendingOrRunning = activeCancelFns.isNotEmpty() ||
+            _videoQueue.value.any { it.status == VideoQueueStatus.QUEUED || it.status == VideoQueueStatus.COMPRESSING }
+        if (!stillPendingOrRunning) {
+            _isBatchCompressing.value = false
+        }
+    }
+
+    private fun updateQueueItem(id: String, transform: (VideoQueueItem) -> VideoQueueItem) {
+        _videoQueue.value = _videoQueue.value.map { if (it.id == id) transform(it) else it }
+    }
+
+    fun stopAllCompressions() {
+        val cancels = activeCancelFns.values.toList()
+        activeCancelFns.clear()
+        cancels.forEach { it.invoke() }
+        _videoQueue.value = _videoQueue.value.map {
+            if (it.status == VideoQueueStatus.COMPRESSING || it.status == VideoQueueStatus.QUEUED) {
+                it.copy(status = VideoQueueStatus.CANCELLED)
+            } else it
+        }
+        _isBatchCompressing.value = false
     }
 
     // --- App PIN Lock & Private Vault ---

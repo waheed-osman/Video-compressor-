@@ -3,12 +3,12 @@ package com.masar.organizer.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -38,15 +38,21 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -89,6 +95,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -98,9 +105,13 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.masar.organizer.core.Classifier
 import com.masar.organizer.core.DeletionMode
+import com.masar.organizer.core.DuplicateMatchKind
 import com.masar.organizer.core.FileCategory
+import com.masar.organizer.core.FileRecord
 import com.masar.organizer.core.KeepRule
 import com.masar.organizer.core.VideoCompressionPreset
+import com.masar.organizer.core.VideoCompressor
+import com.masar.organizer.core.VideoQueueStatus
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -204,7 +215,7 @@ fun MasarAndroidApp(vm: OrganizerViewModel) {
                         when (selectedTab) {
                             0 -> ScanScreen(vm, strings, onOpenFiles = { selectedTab = 1 }, onOpenCompress = { selectedTab = 2 })
                             1 -> FilesHubScreen(vm, strings, onCompressVideo = { rec ->
-                                vm.selectScannedVideo(rec)
+                                vm.addScannedVideoToQueue(rec)
                                 selectedTab = 2
                             })
                             2 -> VideoCompressorScreen(vm, strings)
@@ -485,6 +496,22 @@ private fun ScanScreen(
                     }
 
                     if (files.isNotEmpty()) {
+                        val duplicatesList by vm.duplicates.collectAsState()
+                        val qualityList by vm.qualityReports.collectAsState()
+                        val reclaimBytes = remember(duplicatesList, qualityList) {
+                            duplicatesList.sumOf { g -> g.candidates.sumOf { it.sizeBytes } } +
+                                qualityList.filter { it.isFlagged }.sumOf { it.file.sizeBytes }
+                        }
+                        HorizontalDivider()
+                        Text(s.storageBreakdownTitle, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = "${s.reclaimableLabel}: ${Classifier.formatBytes(reclaimBytes)} · " +
+                                "${s.categoryNames[FileCategory.VIDEOS]}: ${files.count { it.category == FileCategory.VIDEOS }} · " +
+                                "${s.categoryNames[FileCategory.IMAGES]}: ${files.count { it.category == FileCategory.IMAGES }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.primary
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             OutlinedButton(onClick = onOpenFiles) {
                                 Text("${s.tabFiles} (${files.size})")
@@ -584,10 +611,87 @@ private fun ScanScreen(
 }
 
 @Composable
+private fun MediaThumbnailBox(
+    file: FileRecord?,
+    uriKey: String?,
+    videoThumbnails: Map<String, Bitmap>,
+    sizeDp: Dp = 64.dp
+) {
+    val resolvedUriKey = uriKey ?: file?.let { Uri.fromFile(File(it.path)).toString() }
+    val vidBmp = resolvedUriKey?.let { videoThumbnails[it] }
+    val imgBmp = remember(file?.path, file?.category) {
+        if (file != null && file.category == FileCategory.IMAGES) {
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 6 }
+                BitmapFactory.decodeFile(file.path, opts)
+            }.getOrNull()
+        } else null
+    }
+
+    val shape = RoundedCornerShape(8.dp)
+    Box(
+        modifier = Modifier
+            .size(sizeDp)
+            .clip(shape)
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .border(1.dp, MaterialTheme.colorScheme.outline, shape),
+        contentAlignment = Alignment.Center
+    ) {
+        when {
+            vidBmp != null -> {
+                Image(
+                    bitmap = vidBmp.asImageBitmap(),
+                    contentDescription = file?.name ?: "Video",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(3.dp)
+                ) {
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+            imgBmp != null -> {
+                Image(
+                    bitmap = imgBmp.asImageBitmap(),
+                    contentDescription = file?.name ?: "Image",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            else -> {
+                val icon = when (file?.category) {
+                    FileCategory.VIDEOS -> Icons.Default.Movie
+                    FileCategory.IMAGES -> Icons.Default.Image
+                    FileCategory.AUDIO -> Icons.Default.MusicNote
+                    FileCategory.DOCUMENTS -> Icons.Default.Description
+                    else -> Icons.Default.Folder
+                }
+                Icon(
+                    icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(26.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun FilesHubScreen(
     vm: OrganizerViewModel,
     s: AppStrings,
-    onCompressVideo: (com.masar.organizer.core.FileRecord) -> Unit
+    onCompressVideo: (FileRecord) -> Unit
 ) {
     var subTab by remember { mutableIntStateOf(0) }
     val files by vm.files.collectAsState()
@@ -595,28 +699,34 @@ private fun FilesHubScreen(
     val qualityReports by vm.qualityReports.collectAsState()
 
     Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = subTab == 0,
-                onClick = { subTab = 0 },
-                label = { Text("${s.subCategories} (${files.size})") }
-            )
-            FilterChip(
-                selected = subTab == 1,
-                onClick = { subTab = 1 },
-                label = { Text("${s.subDuplicates} (${duplicates.size})") }
-            )
-            FilterChip(
-                selected = subTab == 2,
-                onClick = { subTab = 2 },
-                label = { Text("${s.subQuality} (${qualityReports.count { it.isFlagged }})") }
-            )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            item {
+                FilterChip(
+                    selected = subTab == 0,
+                    onClick = { subTab = 0 },
+                    label = { Text("${s.subCategories} (${files.size})") }
+                )
+            }
+            item {
+                FilterChip(
+                    selected = subTab == 1,
+                    onClick = { subTab = 1 },
+                    label = { Text("${s.subDuplicates} (${duplicates.size})") }
+                )
+            }
+            item {
+                FilterChip(
+                    selected = subTab == 2,
+                    onClick = { subTab = 2 },
+                    label = { Text("${s.subQuality} (${qualityReports.count { it.isFlagged }})") }
+                )
+            }
         }
 
         when (subTab) {
             0 -> CategoriesPane(vm, s, onCompressVideo)
             1 -> DuplicatesPane(vm, s)
-            else -> QualityPane(vm, s)
+            else -> QualityPane(vm, s, onCompressVideo)
         }
     }
 }
@@ -625,9 +735,10 @@ private fun FilesHubScreen(
 private fun CategoriesPane(
     vm: OrganizerViewModel,
     s: AppStrings,
-    onCompressVideo: (com.masar.organizer.core.FileRecord) -> Unit
+    onCompressVideo: (FileRecord) -> Unit
 ) {
     val files by vm.files.collectAsState()
+    val videoThumbs by vm.videoThumbnails.collectAsState()
     var filterCat by remember { mutableStateOf<FileCategory?>(null) }
     val filtered = remember(files, filterCat) {
         if (filterCat == null) files else files.filter { it.category == filterCat }
@@ -643,7 +754,7 @@ private fun CategoriesPane(
             FilterChip(
                 selected = filterCat == null,
                 onClick = { filterCat = null },
-                label = { Text("${files.size}") }
+                label = { Text("${s.filterAll} (${files.size})") }
             )
         }
         items(FileCategory.entries) { cat ->
@@ -665,37 +776,44 @@ private fun CategoriesPane(
                     .fillMaxWidth()
                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Row(
+                    modifier = Modifier.padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    MediaThumbnailBox(file = file, uriKey = null, videoThumbnails = videoThumbs, sizeDp = 56.dp)
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                text = file.name,
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = Classifier.formatBytes(file.sizeBytes),
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
                         Text(
-                            text = file.name,
-                            fontWeight = FontWeight.Medium,
+                            text = "${s.categoryNames[file.category]} · ${file.path}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text(
-                            text = Classifier.formatBytes(file.sizeBytes),
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    }
-                    Text(
-                        text = "${s.categoryNames[file.category]} · ${file.path}",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontFamily = FontFamily.Monospace,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (file.category == FileCategory.VIDEOS) {
-                            TextButton(onClick = { onCompressVideo(file) }) {
-                                Text(s.tabCompress)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (file.category == FileCategory.VIDEOS) {
+                                TextButton(onClick = { onCompressVideo(file) }) {
+                                    Text(s.tabCompress)
+                                }
                             }
-                        }
-                        TextButton(onClick = { vm.moveFileToVault(file) }) {
-                            Text(s.moveToVaultBtn)
+                            TextButton(onClick = { vm.moveFileToVault(file) }) {
+                                Text(s.moveToVaultBtn)
+                            }
                         }
                     }
                 }
@@ -704,12 +822,95 @@ private fun CategoriesPane(
     }
 }
 
+private enum class DupFilterType { ALL, EXACT, SIMILAR, IMAGES, VIDEOS }
+private enum class DupSortOrder { SAVINGS, LARGEST, SIMILARITY }
+
 @Composable
 private fun DuplicatesPane(vm: OrganizerViewModel, s: AppStrings) {
     val groups by vm.duplicates.collectAsState()
     val keepRule by vm.keepRule.collectAsState()
+    val videoThumbs by vm.videoThumbnails.collectAsState()
+
+    var filterType by remember { mutableStateOf(DupFilterType.ALL) }
+    var sortOrder by remember { mutableStateOf(DupSortOrder.SAVINGS) }
+
+    val filteredSorted = remember(groups, filterType, sortOrder) {
+        val filtered = groups.filter { grp ->
+            when (filterType) {
+                DupFilterType.ALL -> true
+                DupFilterType.EXACT -> grp.matchKind == DuplicateMatchKind.EXACT_SHA256
+                DupFilterType.SIMILAR -> grp.matchKind != DuplicateMatchKind.EXACT_SHA256
+                DupFilterType.IMAGES -> grp.keptFile.category == FileCategory.IMAGES
+                DupFilterType.VIDEOS -> grp.keptFile.category == FileCategory.VIDEOS
+            }
+        }
+        when (sortOrder) {
+            DupSortOrder.SAVINGS -> filtered.sortedByDescending { g -> g.candidates.sumOf { it.sizeBytes } }
+            DupSortOrder.LARGEST -> filtered.sortedByDescending { it.sizeBytes }
+            DupSortOrder.SIMILARITY -> filtered.sortedByDescending { it.similarityPercent }
+        }
+    }
 
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            FilterChip(
+                selected = filterType == DupFilterType.ALL,
+                onClick = { filterType = DupFilterType.ALL },
+                label = { Text("${s.filterAll} (${groups.size})") }
+            )
+        }
+        item {
+            FilterChip(
+                selected = filterType == DupFilterType.EXACT,
+                onClick = { filterType = DupFilterType.EXACT },
+                label = { Text("${s.filterExactOnly} (${groups.count { it.matchKind == DuplicateMatchKind.EXACT_SHA256 }})") }
+            )
+        }
+        item {
+            FilterChip(
+                selected = filterType == DupFilterType.SIMILAR,
+                onClick = { filterType = DupFilterType.SIMILAR },
+                label = { Text("${s.filterSimilarOnly} (${groups.count { it.matchKind != DuplicateMatchKind.EXACT_SHA256 }})") }
+            )
+        }
+        item {
+            FilterChip(
+                selected = filterType == DupFilterType.IMAGES,
+                onClick = { filterType = DupFilterType.IMAGES },
+                label = { Text(s.filterImagesOnly) }
+            )
+        }
+        item {
+            FilterChip(
+                selected = filterType == DupFilterType.VIDEOS,
+                onClick = { filterType = DupFilterType.VIDEOS },
+                label = { Text(s.filterVideosOnly) }
+            )
+        }
+    }
+
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            FilterChip(
+                selected = sortOrder == DupSortOrder.SAVINGS,
+                onClick = { sortOrder = DupSortOrder.SAVINGS },
+                label = { Text(s.sortMostSavings) }
+            )
+        }
+        item {
+            FilterChip(
+                selected = sortOrder == DupSortOrder.LARGEST,
+                onClick = { sortOrder = DupSortOrder.LARGEST },
+                label = { Text(s.sortLargest) }
+            )
+        }
+        item {
+            FilterChip(
+                selected = sortOrder == DupSortOrder.SIMILARITY,
+                onClick = { sortOrder = DupSortOrder.SIMILARITY },
+                label = { Text(s.sortHighestSim) }
+            )
+        }
         items(KeepRule.entries) { rule ->
             FilterChip(
                 selected = keepRule == rule,
@@ -719,13 +920,18 @@ private fun DuplicatesPane(vm: OrganizerViewModel, s: AppStrings) {
         }
     }
 
-    if (groups.isEmpty()) {
+    if (filteredSorted.isEmpty()) {
         Text(s.emptyDuplicatesHint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         return
     }
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(groups, key = { it.sha256 }) { grp ->
+        items(filteredSorted, key = { it.sha256 }) { grp ->
+            val badgeText = if (grp.matchKind == DuplicateMatchKind.EXACT_SHA256) {
+                "${s.exactMatchBadge} · ${grp.similarityPercent}%"
+            } else {
+                "${s.similarityBadge} · ${grp.similarityPercent}%"
+            }
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -733,35 +939,78 @@ private fun DuplicatesPane(vm: OrganizerViewModel, s: AppStrings) {
                     .fillMaxWidth()
                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
             ) {
-                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "SHA-256: ${grp.sha256.take(14)}... · ${Classifier.formatBytes(grp.sizeBytes)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontFamily = FontFamily.Monospace,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "${s.masterCopy}: ${grp.keptFile.path}",
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = Classifier.formatBytes(grp.candidates.sumOf { it.sizeBytes }),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+
+                    // Master Copy with Thumbnail
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        MediaThumbnailBox(file = grp.keptFile, uriKey = null, videoThumbnails = videoThumbs, sizeDp = 56.dp)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${s.masterCopy}: ${grp.keptFile.name}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${Classifier.formatBytes(grp.keptFile.sizeBytes)} · ${grp.keptFile.path}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
                     HorizontalDivider()
+
+                    // Candidates with Thumbnails
                     grp.candidates.forEach { cand ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "${s.duplicateCandidate}: ${cand.path}",
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            MediaThumbnailBox(file = cand, uriKey = null, videoThumbnails = videoThumbs, sizeDp = 52.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${s.duplicateCandidate}: ${cand.name}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${Classifier.formatBytes(cand.sizeBytes)} · ${cand.path}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontFamily = FontFamily.Monospace,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             TextButton(onClick = { vm.overrideDuplicateMaster(grp.sha256, cand.id) }) {
-                                Text(s.keepThisCopy)
+                                Text(s.keepThisCopy, maxLines = 1)
                             }
                         }
                     }
@@ -771,25 +1020,106 @@ private fun DuplicatesPane(vm: OrganizerViewModel, s: AppStrings) {
     }
 }
 
+private enum class QualityMediaFilter { ALL, IMAGES, VIDEOS }
+private enum class QualitySortOrder { WEAKEST, LOWEST_RES, SMALLEST, LARGEST }
+
 @Composable
-private fun QualityPane(vm: OrganizerViewModel, s: AppStrings) {
+private fun QualityPane(
+    vm: OrganizerViewModel,
+    s: AppStrings,
+    onCompressVideo: (FileRecord) -> Unit
+) {
     val reports by vm.qualityReports.collectAsState()
+    val videoThumbs by vm.videoThumbnails.collectAsState()
     var flaggedOnly by remember { mutableStateOf(true) }
-    val visible = remember(reports, flaggedOnly) {
-        if (flaggedOnly) reports.filter { it.isFlagged } else reports
+    var mediaFilter by remember { mutableStateOf(QualityMediaFilter.ALL) }
+    var sortOrder by remember { mutableStateOf(QualitySortOrder.WEAKEST) }
+
+    val visible = remember(reports, flaggedOnly, mediaFilter, sortOrder) {
+        val filtered = reports.filter { rep ->
+            val passFlag = if (flaggedOnly) rep.isFlagged else true
+            val passType = when (mediaFilter) {
+                QualityMediaFilter.ALL -> true
+                QualityMediaFilter.IMAGES -> rep.mediaType == FileCategory.IMAGES
+                QualityMediaFilter.VIDEOS -> rep.mediaType == FileCategory.VIDEOS
+            }
+            passFlag && passType
+        }
+        when (sortOrder) {
+            QualitySortOrder.WEAKEST -> filtered.sortedBy { it.sharpnessScore }
+            QualitySortOrder.LOWEST_RES -> filtered.sortedBy { it.width.toLong() * it.height.toLong() }
+            QualitySortOrder.SMALLEST -> filtered.sortedBy { it.file.sizeBytes }
+            QualitySortOrder.LARGEST -> filtered.sortedByDescending { it.file.sizeBytes }
+        }
     }
 
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(
-            selected = flaggedOnly,
-            onClick = { flaggedOnly = true },
-            label = { Text("${s.flaggedOnly} (${reports.count { it.isFlagged }})") }
-        )
-        FilterChip(
-            selected = !flaggedOnly,
-            onClick = { flaggedOnly = false },
-            label = { Text("${s.allImages} (${reports.size})") }
-        )
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            FilterChip(
+                selected = flaggedOnly,
+                onClick = { flaggedOnly = true },
+                label = { Text("${s.flaggedOnly} (${reports.count { it.isFlagged }})") }
+            )
+        }
+        item {
+            FilterChip(
+                selected = !flaggedOnly,
+                onClick = { flaggedOnly = false },
+                label = { Text("${s.allImages} (${reports.size})") }
+            )
+        }
+        item {
+            FilterChip(
+                selected = mediaFilter == QualityMediaFilter.ALL,
+                onClick = { mediaFilter = QualityMediaFilter.ALL },
+                label = { Text(s.filterAll) }
+            )
+        }
+        item {
+            FilterChip(
+                selected = mediaFilter == QualityMediaFilter.IMAGES,
+                onClick = { mediaFilter = QualityMediaFilter.IMAGES },
+                label = { Text("${s.filterImagesOnly} (${reports.count { it.mediaType == FileCategory.IMAGES }})") }
+            )
+        }
+        item {
+            FilterChip(
+                selected = mediaFilter == QualityMediaFilter.VIDEOS,
+                onClick = { mediaFilter = QualityMediaFilter.VIDEOS },
+                label = { Text("${s.filterVideosOnly} (${reports.count { it.mediaType == FileCategory.VIDEOS }})") }
+            )
+        }
+    }
+
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            FilterChip(
+                selected = sortOrder == QualitySortOrder.WEAKEST,
+                onClick = { sortOrder = QualitySortOrder.WEAKEST },
+                label = { Text(s.sortWeakest) }
+            )
+        }
+        item {
+            FilterChip(
+                selected = sortOrder == QualitySortOrder.LOWEST_RES,
+                onClick = { sortOrder = QualitySortOrder.LOWEST_RES },
+                label = { Text(s.sortLowestRes) }
+            )
+        }
+        item {
+            FilterChip(
+                selected = sortOrder == QualitySortOrder.SMALLEST,
+                onClick = { sortOrder = QualitySortOrder.SMALLEST },
+                label = { Text(s.sortSmallest) }
+            )
+        }
+        item {
+            FilterChip(
+                selected = sortOrder == QualitySortOrder.LARGEST,
+                onClick = { sortOrder = QualitySortOrder.LARGEST },
+                label = { Text(s.sortLargest) }
+            )
+        }
     }
 
     if (visible.isEmpty()) {
@@ -799,12 +1129,6 @@ private fun QualityPane(vm: OrganizerViewModel, s: AppStrings) {
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         items(visible, key = { it.file.id }) { rep ->
-            val bmp = remember(rep.file.path) {
-                runCatching {
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                    BitmapFactory.decodeFile(rep.file.path, opts)
-                }.getOrNull()
-            }
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
@@ -813,20 +1137,14 @@ private fun QualityPane(vm: OrganizerViewModel, s: AppStrings) {
                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
             ) {
                 Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (bmp != null) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = rep.file.name,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(72.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                        )
-                    }
+                    MediaThumbnailBox(file = rep.file, uriKey = null, videoThumbnails = videoThumbs, sizeDp = 72.dp)
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(rep.file.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val extraVideo = if (rep.mediaType == FileCategory.VIDEOS) {
+                            " · ${rep.bitrateKbps} kbps · ${VideoCompressor.formatDuration(rep.durationMs)}"
+                        } else ""
                         Text(
-                            text = "${rep.width}x${rep.height} · ${s.sharpnessLabel}: ${rep.sharpnessScore} · ${Classifier.formatBytes(rep.file.sizeBytes)}",
+                            text = "${rep.width}x${rep.height} · ${s.sharpnessLabel}: ${rep.sharpnessScore} · ${Classifier.formatBytes(rep.file.sizeBytes)}$extraVideo",
                             style = MaterialTheme.typography.labelSmall,
                             fontFamily = FontFamily.Monospace
                         )
@@ -837,6 +1155,18 @@ private fun QualityPane(vm: OrganizerViewModel, s: AppStrings) {
                                 color = MaterialTheme.colorScheme.error
                             )
                         }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (rep.mediaType == FileCategory.VIDEOS) {
+                                TextButton(onClick = { onCompressVideo(rep.file) }) {
+                                    Text(s.tabCompress)
+                                }
+                            }
+                            if (rep.isFlagged) {
+                                TextButton(onClick = { vm.markActionApprovedByFile(rep.file.id) }) {
+                                    Text(s.approveAll)
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -846,37 +1176,46 @@ private fun QualityPane(vm: OrganizerViewModel, s: AppStrings) {
 
 @Composable
 private fun VideoCompressorScreen(vm: OrganizerViewModel, s: AppStrings) {
-    val context = LocalContext.current
     val lang by vm.language.collectAsState()
     val files by vm.files.collectAsState()
-    val selectedUri by vm.selectedVideoUri.collectAsState()
-    val selectedName by vm.selectedVideoName.collectAsState()
-    val selectedSize by vm.selectedVideoSize.collectAsState()
+    val queue by vm.videoQueue.collectAsState()
+    val videoThumbs by vm.videoThumbnails.collectAsState()
     val preset by vm.compressionPreset.collectAsState()
-    val removeAudio by vm.removeAudio.collectAsState()
-    val isCompressing by vm.isCompressing.collectAsState()
-    val progressPct by vm.compressionProgress.collectAsState()
-    val result by vm.compressionResult.collectAsState()
-    val errorMsg by vm.compressionError.collectAsState()
+    val keepOriginalAudio by vm.keepOriginalAudio.collectAsState()
+    val maxConcurrent by vm.maxConcurrentCompressions.collectAsState()
+    val isBatchCompressing by vm.isBatchCompressing.collectAsState()
 
     val scannedVideos = remember(files) { files.filter { it.category == FileCategory.VIDEOS } }
+    val scannedVideoFolders = remember(scannedVideos) {
+        scannedVideos.groupBy { File(it.path).parent ?: "/" }
+            .entries
+            .sortedByDescending { it.value.size }
+    }
 
-    val videoPicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            var displayName = "video.mp4"
-            runCatching {
-                context.contentResolver.query(uri, null, null, null, null)?.use { c ->
-                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (c.moveToFirst() && nameIdx >= 0) {
-                        displayName = c.getString(nameIdx) ?: displayName
-                    }
-                }
-            }
-            vm.selectVideoForCompression(uri, displayName)
+    val multiVideoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetMultipleContents()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            vm.addVideoUrisToQueue(uris)
         }
     }
+
+    val folderVideoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { treeUri: Uri? ->
+        if (treeUri != null) {
+            vm.addFolderTreeToQueue(treeUri, autoStart = false)
+        }
+    }
+
+    val completedCount = queue.count { it.status == VideoQueueStatus.COMPLETED }
+    val queuedOrActiveCount = queue.count { it.status == VideoQueueStatus.QUEUED || it.status == VideoQueueStatus.COMPRESSING }
+    val totalOrigBytes = queue.sumOf { it.originalBytes }
+    val totalCompBytes = queue.sumOf { it.result?.compressedBytes ?: 0L }
+    val completedOrigBytes = queue.filter { it.result != null }.sumOf { it.originalBytes }
+    val totalSavedPct = if (completedOrigBytes > 0L) {
+        (((completedOrigBytes - totalCompBytes).toDouble() / completedOrigBytes.toDouble()) * 100.0).toInt().coerceIn(0, 99)
+    } else 0
 
     LazyColumn(
         modifier = Modifier
@@ -886,135 +1225,297 @@ private fun VideoCompressorScreen(vm: OrganizerViewModel, s: AppStrings) {
     ) {
         item {
             Text(s.compressTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
-            Spacer(Modifier.height(6.dp))
-            Button(
-                onClick = { videoPicker.launch("video/*") },
-                enabled = !isCompressing,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Icon(Icons.Default.Movie, contentDescription = null)
-                Spacer(Modifier.width(8.dp))
-                Text(s.pickVideoBtn)
+            Spacer(Modifier.height(8.dp))
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = { multiVideoPicker.launch("video/*") },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.VideoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(s.pickVideoBtn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                OutlinedButton(
+                    onClick = { runCatching { folderVideoPicker.launch(null) } },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(s.pickFolderBtn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
 
-        if (selectedUri != null) {
+        // Settings Card: Quality Preset, Keep Original Audio (ON), Simultaneous Count (1/2/3)
+        item {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(s.presetLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(VideoCompressionPreset.entries) { p ->
+                            FilterChip(
+                                selected = preset == p,
+                                onClick = { if (!isBatchCompressing) vm.setCompressionPreset(p) },
+                                label = { Text(if (lang == AppLanguage.AR) p.labelAr else p.labelEn) }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(s.keepAudioLabel, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = keepOriginalAudio,
+                            onCheckedChange = { if (!isBatchCompressing) vm.setKeepOriginalAudio(it) }
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(s.concurrencyLabel, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(1, 2, 3).forEach { workers ->
+                                FilterChip(
+                                    selected = maxConcurrent == workers,
+                                    onClick = { vm.setMaxConcurrentCompressions(workers) },
+                                    label = { Text("$workers ${s.concurrentWorkersHint}") }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Batch Action & Live Summary Bar
+        item {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${s.batchQueueTitle} (${queue.size})",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (completedCount > 0) {
+                            Text(
+                                text = "$completedCount/${queue.size} · ${s.savedLabel} $totalSavedPct%",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontFamily = FontFamily.Monospace,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
+                    if (queue.isNotEmpty()) {
+                        Text(
+                            text = "${s.originalSizeLabel}: ${Classifier.formatBytes(totalOrigBytes)}" +
+                                if (totalCompBytes > 0L) " → ${s.compressedSizeLabel}: ${Classifier.formatBytes(totalCompBytes)}" else "",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        if (isBatchCompressing) {
+                            OutlinedButton(
+                                onClick = { vm.stopAllCompressions() },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(s.stopAllBtn)
+                            }
+                        } else {
+                            Button(
+                                onClick = { vm.startBatchCompression() },
+                                enabled = queue.isNotEmpty(),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("${s.startCompressBtn} (${if (queuedOrActiveCount > 0) queuedOrActiveCount else queue.size})")
+                            }
+                        }
+                        if (queue.any { it.status == VideoQueueStatus.COMPLETED || it.status == VideoQueueStatus.FAILED || it.status == VideoQueueStatus.CANCELLED }) {
+                            OutlinedButton(onClick = { vm.clearCompletedQueue() }) {
+                                Text(s.clearCompletedBtn)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (queue.isEmpty()) {
             item {
+                Text(
+                    text = s.emptyCompressQueueHint,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        } else {
+            items(queue, key = { it.id }) { item ->
+                val statusLabel = when (item.status) {
+                    VideoQueueStatus.QUEUED -> s.queuedLabel
+                    VideoQueueStatus.COMPRESSING -> "${s.compressingLabel} ${item.progressPct}%"
+                    VideoQueueStatus.COMPLETED -> "${s.completedLabel} · -${item.result?.savedPercent ?: 0}%"
+                    VideoQueueStatus.FAILED -> "${s.failedLabel}: ${item.errorMessage.orEmpty()}"
+                    VideoQueueStatus.CANCELLED -> s.cancelBtn
+                }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                        .border(
+                            1.dp,
+                            if (item.status == VideoQueueStatus.COMPLETED) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                            RoundedCornerShape(12.dp)
+                        )
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(selectedName, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (selectedSize > 0L) {
-                            Text(
-                                text = "${s.originalSizeLabel}: ${Classifier.formatBytes(selectedSize)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace
-                            )
-                        }
-
-                        Text(s.presetLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            VideoCompressionPreset.entries.forEach { p ->
-                                FilterChip(
-                                    selected = preset == p,
-                                    onClick = { if (!isCompressing) vm.setCompressionPreset(p) },
-                                    label = { Text(if (lang == AppLanguage.AR) p.labelAr else p.labelEn) },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                            }
-                        }
-
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(s.removeAudioLabel, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                            Switch(checked = removeAudio, onCheckedChange = { if (!isCompressing) vm.setRemoveAudio(it) })
+                            MediaThumbnailBox(
+                                file = null,
+                                uriKey = item.uri.toString(),
+                                videoThumbnails = videoThumbs,
+                                sizeDp = 72.dp
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(item.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val metaLine = buildString {
+                                    append(Classifier.formatBytes(item.originalBytes))
+                                    if (item.durationMs > 0L) append(" · ${VideoCompressor.formatDuration(item.durationMs)}")
+                                    if (item.width > 0 && item.height > 0) append(" · ${item.width}x${item.height}")
+                                }
+                                Text(metaLine, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                                val folderTag = item.folderName?.let { "📁 $it · " } ?: ""
+                                val audioTag = if (keepOriginalAudio) "🔊 ${s.audioPreservedBadge}" else ""
+                                Text(
+                                    text = "$folderTag$audioTag",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = statusLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = when (item.status) {
+                                        VideoQueueStatus.COMPLETED, VideoQueueStatus.COMPRESSING -> MaterialTheme.colorScheme.primary
+                                        VideoQueueStatus.FAILED -> MaterialTheme.colorScheme.error
+                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                            IconButton(onClick = { vm.removeQueueItem(item.id) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Remove")
+                            }
                         }
 
-                        if (isCompressing) {
+                        if (item.status == VideoQueueStatus.COMPRESSING) {
                             LinearProgressIndicator(
-                                progress = { progressPct / 100f },
+                                progress = { item.progressPct / 100f },
                                 modifier = Modifier.fillMaxWidth()
                             )
+                        }
+
+                        item.result?.let { res ->
                             Text(
-                                text = "${s.compressingLabel} $progressPct%",
-                                style = MaterialTheme.typography.bodySmall,
-                                fontFamily = FontFamily.Monospace
+                                text = "${Classifier.formatBytes(res.originalBytes)} → ${Classifier.formatBytes(res.compressedBytes)} · ${s.outputSavedAt} ${res.outputPath}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.primary
                             )
-                            OutlinedButton(onClick = { vm.cancelVideoCompression() }, modifier = Modifier.fillMaxWidth()) {
-                                Text(s.cancelScan)
-                            }
-                        } else {
-                            Button(onClick = { vm.startVideoCompression() }, modifier = Modifier.fillMaxWidth()) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null)
-                                Spacer(Modifier.width(6.dp))
-                                Text(s.startCompressBtn)
-                            }
                         }
                     }
                 }
             }
         }
 
-        if (result != null) {
-            val res = result!!
+        // Scanned Folders Containing Videos -> One-Tap Folder Compression
+        if (scannedVideoFolders.isNotEmpty()) {
             item {
+                Text(s.scannedFoldersWithVideos, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            }
+            items(scannedVideoFolders, key = { it.first }) { entry ->
+                val folderPath = entry.first
+                val folderVideos = entry.second
+                val folderSize = folderVideos.sumOf { it.sizeBytes }
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "${s.savedLabel}: ${res.savedPercent}%",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "${s.originalSizeLabel}: ${Classifier.formatBytes(res.originalBytes)} → ${s.compressedSizeLabel}: ${Classifier.formatBytes(res.compressedBytes)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontFamily = FontFamily.Monospace
-                        )
-                        Text(
-                            text = "${s.outputSavedAt} ${res.outputPath}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace
-                        )
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(File(folderPath).name.ifEmpty { folderPath }, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                text = "${folderVideos.size} · ${Classifier.formatBytes(folderSize)} · $folderPath",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        TextButton(onClick = { vm.addScannedFolderVideosToQueue(folderPath, folderVideos, autoStart = false) }) {
+                            Text(s.compressFolderAction)
+                        }
                     }
                 }
             }
         }
 
-        if (errorMsg != null) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = errorMsg.orEmpty(),
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(12.dp)
-                    )
-                }
-            }
-        }
-
+        // Scanned Individual Videos with Thumbnails
         if (scannedVideos.isNotEmpty()) {
             item {
-                Text(s.selectFromScanned, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(s.selectFromScanned, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    TextButton(onClick = { vm.addScannedVideosBatch(scannedVideos) }) {
+                        Text("${s.addAllScannedBtn} (${scannedVideos.size})")
+                    }
+                }
             }
             items(scannedVideos, key = { it.id }) { vid ->
                 Surface(
@@ -1023,13 +1524,14 @@ private fun VideoCompressorScreen(vm: OrganizerViewModel, s: AppStrings) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
-                        .clickable { if (!isCompressing) vm.selectScannedVideo(vid) }
+                        .clickable { vm.addScannedVideoToQueue(vid) }
                 ) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.padding(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        MediaThumbnailBox(file = vid, uriKey = null, videoThumbnails = videoThumbs, sizeDp = 56.dp)
                         Column(modifier = Modifier.weight(1f)) {
                             Text(vid.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(vid.path, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)

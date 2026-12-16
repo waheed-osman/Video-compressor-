@@ -5,6 +5,7 @@ import com.masar.organizer.core.AppLockManager
 import com.masar.organizer.core.Classifier
 import com.masar.organizer.core.Deduplicator
 import com.masar.organizer.core.DeletionMode
+import com.masar.organizer.core.DuplicateMatchKind
 import com.masar.organizer.core.FileCategory
 import com.masar.organizer.core.FileRecord
 import com.masar.organizer.core.FileScanner
@@ -12,6 +13,7 @@ import com.masar.organizer.core.FolderStructure
 import com.masar.organizer.core.ImageQualityAnalyzer
 import com.masar.organizer.core.KeepRule
 import com.masar.organizer.core.VideoCompressionPreset
+import com.masar.organizer.core.VideoCompressor
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -149,7 +151,7 @@ class OrganizerCoreTest {
     }
 
     @Test
-    fun pinHashingAndVideoPresetsWork() {
+    fun pinHashingVideoQualityAndSimilarityDetectionWork() {
         val h1 = AppLockManager.hashPin("1234")
         val h2 = AppLockManager.hashPin("1234")
         val h3 = AppLockManager.hashPin("9999")
@@ -160,5 +162,30 @@ class OrganizerCoreTest {
         assertEquals(720, VideoCompressionPreset.BALANCED_720P.targetHeight)
         assertEquals(480, VideoCompressionPreset.COMPACT_480P.targetHeight)
         assertEquals(360, VideoCompressionPreset.TINY_360P.targetHeight)
+        assertEquals("01:25", VideoCompressor.formatDuration(85_000L))
+
+        val vid = FileRecord("v1", "/tmp/clip.mp4", "clip.mp4", ".mp4", 450_000L, 1000L, FileCategory.VIDEOS, "/tmp")
+        val vReport = ImageQualityAnalyzer.evaluateVideoMetrics(vid, 426, 240, 12_000L, 280, 35.0)
+        assertTrue(vReport.isFlagged)
+        assertTrue(vReport.isLowResolution)
+        assertTrue(vReport.isLowBitrate)
+        assertEquals(FileCategory.VIDEOS, vReport.mediaType)
+
+        // dHash similarity check
+        val gradA = IntArray(72) { i -> (i % 9) * 20 }
+        val gradB = IntArray(72) { i -> (i % 9) * 20 + 2 }
+        val dhA = Deduplicator.computeDHashFromGray9x8(gradA)
+        val dhB = Deduplicator.computeDHashFromGray9x8(gradB)
+        assertEquals(0, Deduplicator.hammingDistance(dhA, dhB))
+
+        // Normalized stem similarity for videos/files
+        assertEquals("vacation_trip", Deduplicator.normalizeSimilarStem("Vacation Trip (1).mp4"))
+        assertEquals("vacation_trip", Deduplicator.normalizeSimilarStem("vacation_trip_copy.mp4"))
+
+        val vOrig = FileRecord("sv1", "/tmp/Vacation Trip.mp4", "Vacation Trip.mp4", ".mp4", 8_000_000L, 1000L, FileCategory.VIDEOS, "/tmp")
+        val vCopy = FileRecord("sv2", "/tmp/Vacation Trip (1).mp4", "Vacation Trip (1).mp4", ".mp4", 4_000_000L, 2000L, FileCategory.VIDEOS, "/tmp")
+        val simGroups = Deduplicator.findSimilarGroups(listOf(vOrig, vCopy), emptySet())
+        assertEquals(1, simGroups.size)
+        assertEquals(DuplicateMatchKind.SIMILAR_NAME, simGroups[0].matchKind)
     }
 }

@@ -29,7 +29,7 @@ object ActionExecutor {
                         sourcePath = cand.path,
                         targetPath = null,
                         sizeBytes = cand.sizeBytes,
-                        reason = "SHA-256 match · Master: ${group.keptFile.name}",
+                        reason = "${group.matchKind.name} (${group.similarityPercent}%) · Master: ${group.keptFile.name}",
                         deletionMode = deletionMode,
                         approved = false,
                         sha256 = group.sha256
