@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -32,23 +33,23 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -85,6 +86,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -97,6 +100,7 @@ import com.masar.organizer.core.Classifier
 import com.masar.organizer.core.DeletionMode
 import com.masar.organizer.core.FileCategory
 import com.masar.organizer.core.KeepRule
+import com.masar.organizer.core.VideoCompressionPreset
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -114,6 +118,9 @@ class MainActivity : ComponentActivity() {
 fun MasarAndroidApp(vm: OrganizerViewModel) {
     val lang by vm.language.collectAsState()
     val darkTheme by vm.darkTheme.collectAsState()
+    val isLocked by vm.isLocked.collectAsState()
+    val hasPin by vm.hasPin.collectAsState()
+
     val strings = if (lang == AppLanguage.AR) Translations.ar else Translations.en
     val layoutDir = if (lang == AppLanguage.AR) LayoutDirection.Rtl else LayoutDirection.Ltr
 
@@ -121,77 +128,89 @@ fun MasarAndroidApp(vm: OrganizerViewModel) {
 
     MasarTheme(darkTheme = darkTheme) {
         CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
-            Scaffold(
-                topBar = {
-                    TopAppBar(
-                        title = {
-                            Text(
-                                text = strings.appTitle,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        },
-                        actions = {
-                            IconButton(onClick = { vm.toggleLanguage() }) {
-                                Icon(Icons.Default.Language, contentDescription = "Language")
-                            }
-                            IconButton(onClick = { vm.toggleTheme() }) {
-                                Icon(
-                                    if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                                    contentDescription = "Theme"
+            if (isLocked && hasPin) {
+                LockGateScreen(vm, strings)
+            } else {
+                Scaffold(
+                    topBar = {
+                        TopAppBar(
+                            title = {
+                                Text(
+                                    text = strings.appTitle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = FontWeight.SemiBold
                                 )
+                            },
+                            actions = {
+                                if (hasPin) {
+                                    IconButton(onClick = { vm.lockNow() }) {
+                                        Icon(Icons.Default.Lock, contentDescription = "Lock")
+                                    }
+                                }
+                                IconButton(onClick = { vm.toggleLanguage() }) {
+                                    Icon(Icons.Default.Language, contentDescription = "Language")
+                                }
+                                IconButton(onClick = { vm.toggleTheme() }) {
+                                    Icon(
+                                        if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                        contentDescription = "Theme"
+                                    )
+                                }
                             }
+                        )
+                    },
+                    bottomBar = {
+                        NavigationBar {
+                            NavigationBarItem(
+                                selected = selectedTab == 0,
+                                onClick = { selectedTab = 0 },
+                                icon = { Icon(Icons.Default.Storage, contentDescription = null) },
+                                label = { Text(strings.tabScan, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            )
+                            NavigationBarItem(
+                                selected = selectedTab == 1,
+                                onClick = { selectedTab = 1 },
+                                icon = { Icon(Icons.Default.Folder, contentDescription = null) },
+                                label = { Text(strings.tabFiles, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            )
+                            NavigationBarItem(
+                                selected = selectedTab == 2,
+                                onClick = { selectedTab = 2 },
+                                icon = { Icon(Icons.Default.Movie, contentDescription = null) },
+                                label = { Text(strings.tabCompress, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            )
+                            NavigationBarItem(
+                                selected = selectedTab == 3,
+                                onClick = { selectedTab = 3 },
+                                icon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                                label = { Text(strings.tabLock, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            )
+                            NavigationBarItem(
+                                selected = selectedTab == 4,
+                                onClick = { selectedTab = 4 },
+                                icon = { Icon(Icons.Default.CheckCircle, contentDescription = null) },
+                                label = { Text(strings.tabQueue, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                            )
                         }
-                    )
-                },
-                bottomBar = {
-                    NavigationBar {
-                        NavigationBarItem(
-                            selected = selectedTab == 0,
-                            onClick = { selectedTab = 0 },
-                            icon = { Icon(Icons.Default.Storage, contentDescription = null) },
-                            label = { Text(strings.tabScan, maxLines = 1) }
-                        )
-                        NavigationBarItem(
-                            selected = selectedTab == 1,
-                            onClick = { selectedTab = 1 },
-                            icon = { Icon(Icons.Default.Folder, contentDescription = null) },
-                            label = { Text(strings.tabCategories, maxLines = 1) }
-                        )
-                        NavigationBarItem(
-                            selected = selectedTab == 2,
-                            onClick = { selectedTab = 2 },
-                            icon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
-                            label = { Text(strings.tabDuplicates, maxLines = 1) }
-                        )
-                        NavigationBarItem(
-                            selected = selectedTab == 3,
-                            onClick = { selectedTab = 3 },
-                            icon = { Icon(Icons.Default.Image, contentDescription = null) },
-                            label = { Text(strings.tabQuality, maxLines = 1) }
-                        )
-                        NavigationBarItem(
-                            selected = selectedTab == 4,
-                            onClick = { selectedTab = 4 },
-                            icon = { Icon(Icons.Default.CheckCircle, contentDescription = null) },
-                            label = { Text(strings.tabQueue, maxLines = 1) }
-                        )
                     }
-                }
-            ) { innerPadding ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(innerPadding)
-                        .background(MaterialTheme.colorScheme.background)
-                ) {
-                    when (selectedTab) {
-                        0 -> ScanScreen(vm, strings)
-                        1 -> CategoriesScreen(vm, strings)
-                        2 -> DuplicatesScreen(vm, strings)
-                        3 -> QualityScreen(vm, strings)
-                        4 -> ApprovalScreen(vm, strings)
+                ) { innerPadding ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(innerPadding)
+                            .background(MaterialTheme.colorScheme.background)
+                    ) {
+                        when (selectedTab) {
+                            0 -> ScanScreen(vm, strings, onOpenFiles = { selectedTab = 1 }, onOpenCompress = { selectedTab = 2 })
+                            1 -> FilesHubScreen(vm, strings, onCompressVideo = { rec ->
+                                vm.selectScannedVideo(rec)
+                                selectedTab = 2
+                            })
+                            2 -> VideoCompressorScreen(vm, strings)
+                            3 -> AppLockVaultScreen(vm, strings)
+                            4 -> ApprovalScreen(vm, strings)
+                        }
                     }
                 }
             }
@@ -200,7 +219,68 @@ fun MasarAndroidApp(vm: OrganizerViewModel) {
 }
 
 @Composable
-private fun ScanScreen(vm: OrganizerViewModel, s: AppStrings) {
+private fun LockGateScreen(vm: OrganizerViewModel, s: AppStrings) {
+    var pinInput by remember { mutableStateOf("") }
+    var errorMsg by remember { mutableStateOf(false) }
+
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(32.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Icon(
+                Icons.Default.Lock,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(56.dp)
+            )
+            Spacer(Modifier.height(16.dp))
+            Text(s.lockScreenTitle, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(16.dp))
+            OutlinedTextField(
+                value = pinInput,
+                onValueChange = {
+                    pinInput = it.filter { ch -> ch.isDigit() }.take(8)
+                    errorMsg = false
+                },
+                label = { Text(s.enterPinHint) },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (errorMsg) {
+                Spacer(Modifier.height(8.dp))
+                Text(s.wrongPinError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+            }
+            Spacer(Modifier.height(16.dp))
+            Button(
+                onClick = {
+                    if (!vm.unlockWithPin(pinInput)) {
+                        errorMsg = true
+                        pinInput = ""
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.LockOpen, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(s.unlockBtn)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScanScreen(
+    vm: OrganizerViewModel,
+    s: AppStrings,
+    onOpenFiles: () -> Unit,
+    onOpenCompress: () -> Unit
+) {
     val context = LocalContext.current
     val folders by vm.selectedFolders.collectAsState()
     val activeFolders by vm.activeFolders.collectAsState()
@@ -208,9 +288,12 @@ private fun ScanScreen(vm: OrganizerViewModel, s: AppStrings) {
     val destRoot by vm.destinationRoot.collectAsState()
     val scanState by vm.scanState.collectAsState()
     val progress by vm.scanProgress.collectAsState()
+    val statusMsg by vm.statusMessage.collectAsState()
+    val files by vm.files.collectAsState()
 
     var newExclusion by remember { mutableStateOf("") }
-    fun checkStorageAccess(): Boolean {
+
+    fun checkAllFilesAccess(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Environment.isExternalStorageManager()
         } else {
@@ -221,22 +304,22 @@ private fun ScanScreen(vm: OrganizerViewModel, s: AppStrings) {
         }
     }
 
-    var hasAllFilesAccess by remember { mutableStateOf(checkStorageAccess()) }
+    var hasAllFilesAccess by remember { mutableStateOf(checkAllFilesAccess()) }
     val lifecycleOwner = context as? LifecycleOwner
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                hasAllFilesAccess = checkStorageAccess()
+                hasAllFilesAccess = checkAllFilesAccess()
             }
         }
         lifecycleOwner?.lifecycle?.addObserver(observer)
         onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
     }
 
-    val permLauncher = rememberLauncherForActivityResult(
+    val mediaPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
-    ) { grants ->
-        hasAllFilesAccess = grants.values.all { it }
+    ) {
+        vm.startScan()
     }
 
     val folderPicker = rememberLauncherForActivityResult(
@@ -246,8 +329,11 @@ private fun ScanScreen(vm: OrganizerViewModel, s: AppStrings) {
             val docSegment = uri.lastPathSegment ?: return@rememberLauncherForActivityResult
             val parts = docSegment.split(":")
             if (parts.size == 2 && parts[0] == "primary") {
+                @Suppress("DEPRECATION")
                 val resolved = File(Environment.getExternalStorageDirectory(), parts[1]).path
                 vm.addCustomFolder(resolved)
+            } else if (parts.size == 2) {
+                vm.addCustomFolder("/storage/${parts[0]}/${parts[1]}")
             }
         }
     }
@@ -270,7 +356,8 @@ private fun ScanScreen(vm: OrganizerViewModel, s: AppStrings) {
                     Text(
                         text = if (hasAllFilesAccess) s.permissionGranted else s.grantPermissionTitle,
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (hasAllFilesAccess) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                     )
                     if (!hasAllFilesAccess) {
                         Text(
@@ -278,27 +365,133 @@ private fun ScanScreen(vm: OrganizerViewModel, s: AppStrings) {
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Button(onClick = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                val appIntent = Intent(
-                                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                                    Uri.parse("package:${context.packageName}")
-                                )
-                                runCatching { context.startActivity(appIntent) }
-                                    .onFailure {
-                                        val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
-                                        runCatching { context.startActivity(fallback) }
-                                    }
-                            } else {
-                                permLauncher.launch(
-                                    arrayOf(
-                                        Manifest.permission.READ_EXTERNAL_STORAGE,
-                                        Manifest.permission.WRITE_EXTERNAL_STORAGE
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    val appIntent = Intent(
+                                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                        Uri.parse("package:${context.packageName}")
                                     )
-                                )
+                                    runCatching { context.startActivity(appIntent) }
+                                        .onFailure {
+                                            val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                            runCatching { context.startActivity(fallback) }
+                                        }
+                                } else {
+                                    mediaPermLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.READ_EXTERNAL_STORAGE,
+                                            Manifest.permission.WRITE_EXTERNAL_STORAGE
+                                        )
+                                    )
+                                }
+                            }) {
+                                Text(s.grantPermissionBtn, maxLines = 1)
                             }
-                        }) {
-                            Text(s.grantPermissionBtn)
+                            OutlinedButton(onClick = {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    mediaPermLauncher.launch(
+                                        arrayOf(
+                                            Manifest.permission.READ_MEDIA_IMAGES,
+                                            Manifest.permission.READ_MEDIA_VIDEO,
+                                            Manifest.permission.READ_MEDIA_AUDIO
+                                        )
+                                    )
+                                } else {
+                                    mediaPermLauncher.launch(arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE))
+                                }
+                            }) {
+                                Text(s.grantMediaBtn, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (statusMsg != null) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = statusMsg.orEmpty(),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        }
+
+        item {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { vm.startScan() },
+                            enabled = scanState != ScanState.SCANNING && scanState != ScanState.PAUSED
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null)
+                            Spacer(Modifier.width(4.dp))
+                            Text(s.startScan)
+                        }
+                        if (scanState == ScanState.SCANNING) {
+                            OutlinedButton(onClick = { vm.pauseScan() }) {
+                                Icon(Icons.Default.Pause, contentDescription = null)
+                                Text(s.pauseScan)
+                            }
+                        } else if (scanState == ScanState.PAUSED) {
+                            OutlinedButton(onClick = { vm.resumeScan() }) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                Text(s.resumeScan)
+                            }
+                        }
+                        if (scanState == ScanState.SCANNING || scanState == ScanState.PAUSED) {
+                            OutlinedButton(onClick = { vm.cancelScan() }) {
+                                Text(s.cancelScan)
+                            }
+                        }
+                    }
+
+                    if (scanState == ScanState.SCANNING) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+
+                    Text(
+                        text = "${s.scannedLabel}: ${progress.scannedFiles} (${Classifier.formatBytes(progress.totalBytes)}) · " +
+                            "${s.skippedLabel}: ${progress.excludedSkipped} · " +
+                            "${s.elapsedLabel}: ${progress.elapsedMs / 1000}s",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace
+                    )
+                    if (progress.currentPath.isNotEmpty()) {
+                        Text(
+                            text = progress.currentPath,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (files.isNotEmpty()) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = onOpenFiles) {
+                                Text("${s.tabFiles} (${files.size})")
+                            }
+                            OutlinedButton(onClick = onOpenCompress) {
+                                Text("${s.tabCompress} (${files.count { it.category == FileCategory.VIDEOS }})")
+                            }
                         }
                     }
                 }
@@ -312,7 +505,7 @@ private fun ScanScreen(vm: OrganizerViewModel, s: AppStrings) {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(s.storageRoots, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                TextButton(onClick = { folderPicker.launch(null) }) {
+                TextButton(onClick = { runCatching { folderPicker.launch(null) } }) {
                     Text("+ ${s.addBtn}")
                 }
             }
@@ -387,7 +580,487 @@ private fun ScanScreen(vm: OrganizerViewModel, s: AppStrings) {
                 }
             }
         }
+    }
+}
 
+@Composable
+private fun FilesHubScreen(
+    vm: OrganizerViewModel,
+    s: AppStrings,
+    onCompressVideo: (com.masar.organizer.core.FileRecord) -> Unit
+) {
+    var subTab by remember { mutableIntStateOf(0) }
+    val files by vm.files.collectAsState()
+    val duplicates by vm.duplicates.collectAsState()
+    val qualityReports by vm.qualityReports.collectAsState()
+
+    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(
+                selected = subTab == 0,
+                onClick = { subTab = 0 },
+                label = { Text("${s.subCategories} (${files.size})") }
+            )
+            FilterChip(
+                selected = subTab == 1,
+                onClick = { subTab = 1 },
+                label = { Text("${s.subDuplicates} (${duplicates.size})") }
+            )
+            FilterChip(
+                selected = subTab == 2,
+                onClick = { subTab = 2 },
+                label = { Text("${s.subQuality} (${qualityReports.count { it.isFlagged }})") }
+            )
+        }
+
+        when (subTab) {
+            0 -> CategoriesPane(vm, s, onCompressVideo)
+            1 -> DuplicatesPane(vm, s)
+            else -> QualityPane(vm, s)
+        }
+    }
+}
+
+@Composable
+private fun CategoriesPane(
+    vm: OrganizerViewModel,
+    s: AppStrings,
+    onCompressVideo: (com.masar.organizer.core.FileRecord) -> Unit
+) {
+    val files by vm.files.collectAsState()
+    var filterCat by remember { mutableStateOf<FileCategory?>(null) }
+    val filtered = remember(files, filterCat) {
+        if (filterCat == null) files else files.filter { it.category == filterCat }
+    }
+
+    if (files.isEmpty()) {
+        Text(s.emptyFilesHint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        item {
+            FilterChip(
+                selected = filterCat == null,
+                onClick = { filterCat = null },
+                label = { Text("${files.size}") }
+            )
+        }
+        items(FileCategory.entries) { cat ->
+            val count = files.count { it.category == cat }
+            FilterChip(
+                selected = filterCat == cat,
+                onClick = { filterCat = cat },
+                label = { Text("${s.categoryNames[cat]} ($count)") }
+            )
+        }
+    }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(filtered, key = { it.id }) { file ->
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            text = file.name,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = Classifier.formatBytes(file.sizeBytes),
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                    Text(
+                        text = "${s.categoryNames[file.category]} · ${file.path}",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (file.category == FileCategory.VIDEOS) {
+                            TextButton(onClick = { onCompressVideo(file) }) {
+                                Text(s.tabCompress)
+                            }
+                        }
+                        TextButton(onClick = { vm.moveFileToVault(file) }) {
+                            Text(s.moveToVaultBtn)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DuplicatesPane(vm: OrganizerViewModel, s: AppStrings) {
+    val groups by vm.duplicates.collectAsState()
+    val keepRule by vm.keepRule.collectAsState()
+
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(KeepRule.entries) { rule ->
+            FilterChip(
+                selected = keepRule == rule,
+                onClick = { vm.setKeepRule(rule) },
+                label = { Text(rule.name) }
+            )
+        }
+    }
+
+    if (groups.isEmpty()) {
+        Text(s.emptyDuplicatesHint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        items(groups, key = { it.sha256 }) { grp ->
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+            ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "SHA-256: ${grp.sha256.take(14)}... · ${Classifier.formatBytes(grp.sizeBytes)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "${s.masterCopy}: ${grp.keptFile.path}",
+                        style = MaterialTheme.typography.bodySmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    HorizontalDivider()
+                    grp.candidates.forEach { cand ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${s.duplicateCandidate}: ${cand.path}",
+                                style = MaterialTheme.typography.labelSmall,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            TextButton(onClick = { vm.overrideDuplicateMaster(grp.sha256, cand.id) }) {
+                                Text(s.keepThisCopy)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun QualityPane(vm: OrganizerViewModel, s: AppStrings) {
+    val reports by vm.qualityReports.collectAsState()
+    var flaggedOnly by remember { mutableStateOf(true) }
+    val visible = remember(reports, flaggedOnly) {
+        if (flaggedOnly) reports.filter { it.isFlagged } else reports
+    }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(
+            selected = flaggedOnly,
+            onClick = { flaggedOnly = true },
+            label = { Text("${s.flaggedOnly} (${reports.count { it.isFlagged }})") }
+        )
+        FilterChip(
+            selected = !flaggedOnly,
+            onClick = { flaggedOnly = false },
+            label = { Text("${s.allImages} (${reports.size})") }
+        )
+    }
+
+    if (visible.isEmpty()) {
+        Text(s.emptyQualityHint, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        return
+    }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        items(visible, key = { it.file.id }) { rep ->
+            val bmp = remember(rep.file.path) {
+                runCatching {
+                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                    BitmapFactory.decodeFile(rep.file.path, opts)
+                }.getOrNull()
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+            ) {
+                Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (bmp != null) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = rep.file.name,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(72.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(rep.file.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            text = "${rep.width}x${rep.height} · ${s.sharpnessLabel}: ${rep.sharpnessScore} · ${Classifier.formatBytes(rep.file.sizeBytes)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        if (rep.reasons.isNotEmpty()) {
+                            Text(
+                                text = rep.reasons.joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VideoCompressorScreen(vm: OrganizerViewModel, s: AppStrings) {
+    val context = LocalContext.current
+    val lang by vm.language.collectAsState()
+    val files by vm.files.collectAsState()
+    val selectedUri by vm.selectedVideoUri.collectAsState()
+    val selectedName by vm.selectedVideoName.collectAsState()
+    val selectedSize by vm.selectedVideoSize.collectAsState()
+    val preset by vm.compressionPreset.collectAsState()
+    val removeAudio by vm.removeAudio.collectAsState()
+    val isCompressing by vm.isCompressing.collectAsState()
+    val progressPct by vm.compressionProgress.collectAsState()
+    val result by vm.compressionResult.collectAsState()
+    val errorMsg by vm.compressionError.collectAsState()
+
+    val scannedVideos = remember(files) { files.filter { it.category == FileCategory.VIDEOS } }
+
+    val videoPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            var displayName = "video.mp4"
+            runCatching {
+                context.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (c.moveToFirst() && nameIdx >= 0) {
+                        displayName = c.getString(nameIdx) ?: displayName
+                    }
+                }
+            }
+            vm.selectVideoForCompression(uri, displayName)
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text(s.compressTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.height(6.dp))
+            Button(
+                onClick = { videoPicker.launch("video/*") },
+                enabled = !isCompressing,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Movie, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(s.pickVideoBtn)
+            }
+        }
+
+        if (selectedUri != null) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(selectedName, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (selectedSize > 0L) {
+                            Text(
+                                text = "${s.originalSizeLabel}: ${Classifier.formatBytes(selectedSize)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace
+                            )
+                        }
+
+                        Text(s.presetLabel, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            VideoCompressionPreset.entries.forEach { p ->
+                                FilterChip(
+                                    selected = preset == p,
+                                    onClick = { if (!isCompressing) vm.setCompressionPreset(p) },
+                                    label = { Text(if (lang == AppLanguage.AR) p.labelAr else p.labelEn) },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(s.removeAudioLabel, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                            Switch(checked = removeAudio, onCheckedChange = { if (!isCompressing) vm.setRemoveAudio(it) })
+                        }
+
+                        if (isCompressing) {
+                            LinearProgressIndicator(
+                                progress = { progressPct / 100f },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                text = "${s.compressingLabel} $progressPct%",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontFamily = FontFamily.Monospace
+                            )
+                            OutlinedButton(onClick = { vm.cancelVideoCompression() }, modifier = Modifier.fillMaxWidth()) {
+                                Text(s.cancelScan)
+                            }
+                        } else {
+                            Button(onClick = { vm.startVideoCompression() }, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null)
+                                Spacer(Modifier.width(6.dp))
+                                Text(s.startCompressBtn)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (result != null) {
+            val res = result!!
+            item {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(12.dp))
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "${s.savedLabel}: ${res.savedPercent}%",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "${s.originalSizeLabel}: ${Classifier.formatBytes(res.originalBytes)} → ${s.compressedSizeLabel}: ${Classifier.formatBytes(res.compressedBytes)}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        Text(
+                            text = "${s.outputSavedAt} ${res.outputPath}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+            }
+        }
+
+        if (errorMsg != null) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = errorMsg.orEmpty(),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        }
+
+        if (scannedVideos.isNotEmpty()) {
+            item {
+                Text(s.selectFromScanned, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+            }
+            items(scannedVideos, key = { it.id }) { vid ->
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+                        .clickable { if (!isCompressing) vm.selectScannedVideo(vid) }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(vid.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(vid.path, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        Text(
+                            text = Classifier.formatBytes(vid.sizeBytes),
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppLockVaultScreen(vm: OrganizerViewModel, s: AppStrings) {
+    val hasPin by vm.hasPin.collectAsState()
+    val lockOnLaunch by vm.lockOnLaunch.collectAsState()
+    val lockOnDelete by vm.lockOnDelete.collectAsState()
+    val vaultFiles by vm.vaultFiles.collectAsState()
+
+    var pinDraft by remember { mutableStateOf("") }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
         item {
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -397,89 +1070,79 @@ private fun ScanScreen(vm: OrganizerViewModel, s: AppStrings) {
                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
             ) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(s.setPinTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    OutlinedTextField(
+                        value = pinDraft,
+                        onValueChange = { pinDraft = it.filter { ch -> ch.isDigit() }.take(8) },
+                        label = { Text(s.newPinHint) },
+                        singleLine = true,
+                        visualTransformation = PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
-                            onClick = { vm.startScan() },
-                            enabled = scanState != ScanState.SCANNING && scanState != ScanState.PAUSED
+                            onClick = {
+                                if (vm.savePin(pinDraft)) pinDraft = ""
+                            },
+                            enabled = pinDraft.length >= 4
                         ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null)
-                            Spacer(Modifier.width(4.dp))
-                            Text(s.startScan)
+                            Text(s.savePinBtn)
                         }
-                        if (scanState == ScanState.SCANNING) {
-                            OutlinedButton(onClick = { vm.pauseScan() }) {
-                                Icon(Icons.Default.Pause, contentDescription = null)
-                                Text(s.pauseScan)
+                        if (hasPin) {
+                            OutlinedButton(onClick = { vm.disablePin() }) {
+                                Text(s.disablePinBtn)
                             }
-                        } else if (scanState == ScanState.PAUSED) {
-                            OutlinedButton(onClick = { vm.resumeScan() }) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null)
-                                Text(s.resumeScan)
-                            }
-                        }
-                        if (scanState == ScanState.SCANNING || scanState == ScanState.PAUSED) {
-                            OutlinedButton(onClick = { vm.cancelScan() }) {
-                                Text(s.cancelScan)
+                            OutlinedButton(onClick = { vm.lockNow() }) {
+                                Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(s.lockNowBtn)
                             }
                         }
                     }
 
-                    if (scanState == ScanState.SCANNING) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(s.lockOnLaunchLabel, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = lockOnLaunch,
+                            enabled = hasPin,
+                            onCheckedChange = { vm.toggleLockOnLaunch(it) }
+                        )
                     }
 
-                    Text(
-                        text = "${s.scannedLabel}: ${progress.scannedFiles} (${Classifier.formatBytes(progress.totalBytes)}) · " +
-                            "${s.skippedLabel}: ${progress.excludedSkipped} · " +
-                            "${s.elapsedLabel}: ${progress.elapsedMs / 1000}s",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace
-                    )
-                    if (progress.currentPath.isNotEmpty()) {
-                        Text(
-                            text = progress.currentPath,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(s.lockOnDeleteLabel, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        Switch(
+                            checked = lockOnDelete,
+                            enabled = hasPin,
+                            onCheckedChange = { vm.toggleLockOnDelete(it) }
                         )
                     }
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun CategoriesScreen(vm: OrganizerViewModel, s: AppStrings) {
-    val files by vm.files.collectAsState()
-    var filterCat by remember { mutableStateOf<FileCategory?>(null) }
-    val filtered = remember(files, filterCat) {
-        if (filterCat == null) files else files.filter { it.category == filterCat }
-    }
-
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item {
-                FilterChip(
-                    selected = filterCat == null,
-                    onClick = { filterCat = null },
-                    label = { Text("${files.size}") }
-                )
-            }
-            items(FileCategory.entries) { cat ->
-                val count = files.count { it.category == cat }
-                FilterChip(
-                    selected = filterCat == cat,
-                    onClick = { filterCat = cat },
-                    label = { Text("${s.categoryNames[cat]} ($count)") }
-                )
-            }
+        item {
+            Text(s.vaultTitle, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+            Text(s.vaultDesc, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
 
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(filtered, key = { it.id }) { file ->
+        if (vaultFiles.isEmpty()) {
+            item {
+                Text(s.emptyVaultHint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        } else {
+            items(vaultFiles, key = { it.path }) { vFile ->
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -487,165 +1150,17 @@ private fun CategoriesScreen(vm: OrganizerViewModel, s: AppStrings) {
                         .fillMaxWidth()
                         .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = file.name,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = Classifier.formatBytes(file.sizeBytes),
-                                fontFamily = FontFamily.Monospace,
-                                style = MaterialTheme.typography.labelSmall
-                            )
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(vFile.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(Classifier.formatBytes(vFile.length()), style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
                         }
-                        Text(
-                            text = "${s.categoryNames[file.category]} · ${file.path}",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontFamily = FontFamily.Monospace,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DuplicatesScreen(vm: OrganizerViewModel, s: AppStrings) {
-    val groups by vm.duplicates.collectAsState()
-    val keepRule by vm.keepRule.collectAsState()
-
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(KeepRule.entries) { rule ->
-                FilterChip(
-                    selected = keepRule == rule,
-                    onClick = { vm.setKeepRule(rule) },
-                    label = { Text(rule.name) }
-                )
-            }
-        }
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(groups, key = { it.sha256 }) { grp ->
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "SHA-256: ${grp.sha256.take(14)}... · ${Classifier.formatBytes(grp.sizeBytes)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "${s.masterCopy}: ${grp.keptFile.path}",
-                            style = MaterialTheme.typography.bodySmall,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        HorizontalDivider()
-                        grp.candidates.forEach { cand ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "${s.duplicateCandidate}: ${cand.path}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                TextButton(onClick = { vm.overrideDuplicateMaster(grp.sha256, cand.id) }) {
-                                    Text(s.keepThisCopy)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun QualityScreen(vm: OrganizerViewModel, s: AppStrings) {
-    val reports by vm.qualityReports.collectAsState()
-    var flaggedOnly by remember { mutableStateOf(true) }
-    val visible = remember(reports, flaggedOnly) {
-        if (flaggedOnly) reports.filter { it.isFlagged } else reports
-    }
-
-    Column(modifier = Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilterChip(
-                selected = flaggedOnly,
-                onClick = { flaggedOnly = true },
-                label = { Text("${s.flaggedOnly} (${reports.count { it.isFlagged }})") }
-            )
-            FilterChip(
-                selected = !flaggedOnly,
-                onClick = { flaggedOnly = false },
-                label = { Text("${s.allImages} (${reports.size})") }
-            )
-        }
-
-        LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            items(visible, key = { it.file.id }) { rep ->
-                val bmp = remember(rep.file.path) {
-                    runCatching {
-                        val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                        BitmapFactory.decodeFile(rep.file.path, opts)
-                    }.getOrNull()
-                }
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
-                ) {
-                    Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        if (bmp != null) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = rep.file.name,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(72.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(rep.file.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                text = "${rep.width}x${rep.height} · ${s.sharpnessLabel}: ${rep.sharpnessScore} · ${Classifier.formatBytes(rep.file.sizeBytes)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontFamily = FontFamily.Monospace
-                            )
-                            if (rep.reasons.isNotEmpty()) {
-                                Text(
-                                    text = rep.reasons.joinToString(" · "),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
+                        TextButton(onClick = { vm.restoreFromVault(vFile) }) {
+                            Text(s.restoreBtn)
                         }
                     }
                 }
@@ -660,9 +1175,13 @@ private fun ApprovalScreen(vm: OrganizerViewModel, s: AppStrings) {
     val logs by vm.logs.collectAsState()
     val dryRun by vm.dryRun.collectAsState()
     val deletionMode by vm.deletionMode.collectAsState()
+    val lockOnDelete by vm.lockOnDelete.collectAsState()
 
     var permanentConsent by remember { mutableStateOf(false) }
     var showConfirmModal by remember { mutableStateOf(false) }
+    var confirmPin by remember { mutableStateOf("") }
+    var pinError by remember { mutableStateOf(false) }
+
     val approvedCount = actions.count { it.approved && !it.rejected }
     val approvedBytes = actions.filter { it.approved && !it.rejected }.sumOf { it.sizeBytes }
 
@@ -707,7 +1226,11 @@ private fun ApprovalScreen(vm: OrganizerViewModel, s: AppStrings) {
                         OutlinedButton(onClick = { vm.setAllApproved(true) }) { Text(s.approveAll) }
                         OutlinedButton(onClick = { vm.setAllApproved(false) }) { Text(s.clearApprovals) }
                         Button(
-                            onClick = { showConfirmModal = true },
+                            onClick = {
+                                confirmPin = ""
+                                pinError = false
+                                showConfirmModal = true
+                            },
                             enabled = approvedCount > 0
                         ) {
                             Text("${if (dryRun) s.simulateDryRun else s.executeApproved} ($approvedCount)")
@@ -792,18 +1315,40 @@ private fun ApprovalScreen(vm: OrganizerViewModel, s: AppStrings) {
             icon = { Icon(Icons.Default.Warning, contentDescription = null) },
             title = { Text(s.confirmTitle) },
             text = {
-                Text(
-                    "${if (dryRun) s.dryRunLabel else s.executeApproved}\n" +
-                        "$approvedCount files · ${Classifier.formatBytes(approvedBytes)}"
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "${if (dryRun) s.dryRunLabel else s.executeApproved}\n" +
+                            "$approvedCount files · ${Classifier.formatBytes(approvedBytes)}"
+                    )
+                    if (!dryRun && lockOnDelete) {
+                        OutlinedTextField(
+                            value = confirmPin,
+                            onValueChange = {
+                                confirmPin = it.filter { ch -> ch.isDigit() }.take(8)
+                                pinError = false
+                            },
+                            label = { Text(s.enterPinHint) },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (pinError) {
+                            Text(s.wrongPinError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
+                        if (!dryRun && lockOnDelete && !vm.verifyActionPin(confirmPin)) {
+                            pinError = true
+                            return@Button
+                        }
                         showConfirmModal = false
                         vm.executeApproved()
-                    },
-                    colors = ButtonDefaults.buttonColors()
+                    }
                 ) {
                     Text(s.confirmBtn)
                 }

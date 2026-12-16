@@ -1,9 +1,13 @@
 package com.masar.organizer.ui
 
+import android.app.Application
+import android.net.Uri
+import android.os.Build
 import android.os.Environment
-import androidx.lifecycle.ViewModel
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.masar.organizer.core.ActionExecutor
+import com.masar.organizer.core.AppLockManager
 import com.masar.organizer.core.Deduplicator
 import com.masar.organizer.core.DefaultAndroidExclusions
 import com.masar.organizer.core.DeletionMode
@@ -16,8 +20,12 @@ import com.masar.organizer.core.FolderStructure
 import com.masar.organizer.core.ImageQualityAnalyzer
 import com.masar.organizer.core.ImageQualityReport
 import com.masar.organizer.core.KeepRule
+import com.masar.organizer.core.MediaStoreScanner
 import com.masar.organizer.core.PlannedAction
 import com.masar.organizer.core.ScanProgress
+import com.masar.organizer.core.VideoCompressionPreset
+import com.masar.organizer.core.VideoCompressionResult
+import com.masar.organizer.core.VideoCompressor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -28,8 +36,10 @@ import java.io.File
 
 enum class ScanState { IDLE, SCANNING, PAUSED, COMPLETED, CANCELLED }
 
-class OrganizerViewModel : ViewModel() {
+class OrganizerViewModel(application: Application) : AndroidViewModel(application) {
 
+    private val appContext = application.applicationContext
+    @Suppress("DEPRECATION")
     private val externalRoot: File = Environment.getExternalStorageDirectory()
     private val trashFolder: File = File(externalRoot, ".MasarTrash")
 
@@ -78,6 +88,9 @@ class OrganizerViewModel : ViewModel() {
     private val _scanProgress = MutableStateFlow(ScanProgress())
     val scanProgress: StateFlow<ScanProgress> = _scanProgress.asStateFlow()
 
+    private val _statusMessage = MutableStateFlow<String?>(null)
+    val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
+
     private val _files = MutableStateFlow<List<FileRecord>>(emptyList())
     val files: StateFlow<List<FileRecord>> = _files.asStateFlow()
 
@@ -93,9 +106,58 @@ class OrganizerViewModel : ViewModel() {
     private val _logs = MutableStateFlow<List<ExecutionLogEntry>>(emptyList())
     val logs: StateFlow<List<ExecutionLogEntry>> = _logs.asStateFlow()
 
+    // Video Compression state
+    private val _selectedVideoUri = MutableStateFlow<Uri?>(null)
+    val selectedVideoUri: StateFlow<Uri?> = _selectedVideoUri.asStateFlow()
+
+    private val _selectedVideoName = MutableStateFlow("")
+    val selectedVideoName: StateFlow<String> = _selectedVideoName.asStateFlow()
+
+    private val _selectedVideoSize = MutableStateFlow(0L)
+    val selectedVideoSize: StateFlow<Long> = _selectedVideoSize.asStateFlow()
+
+    private val _compressionPreset = MutableStateFlow(VideoCompressionPreset.BALANCED_720P)
+    val compressionPreset: StateFlow<VideoCompressionPreset> = _compressionPreset.asStateFlow()
+
+    private val _removeAudio = MutableStateFlow(false)
+    val removeAudio: StateFlow<Boolean> = _removeAudio.asStateFlow()
+
+    private val _isCompressing = MutableStateFlow(false)
+    val isCompressing: StateFlow<Boolean> = _isCompressing.asStateFlow()
+
+    private val _compressionProgress = MutableStateFlow(0)
+    val compressionProgress: StateFlow<Int> = _compressionProgress.asStateFlow()
+
+    private val _compressionResult = MutableStateFlow<VideoCompressionResult?>(null)
+    val compressionResult: StateFlow<VideoCompressionResult?> = _compressionResult.asStateFlow()
+
+    private val _compressionError = MutableStateFlow<String?>(null)
+    val compressionError: StateFlow<String?> = _compressionError.asStateFlow()
+
+    // PIN App Lock & Private Vault state
+    private val _hasPin = MutableStateFlow(AppLockManager.hasPin(appContext))
+    val hasPin: StateFlow<Boolean> = _hasPin.asStateFlow()
+
+    private val _isLocked = MutableStateFlow(AppLockManager.isLockOnLaunch(appContext))
+    val isLocked: StateFlow<Boolean> = _isLocked.asStateFlow()
+
+    private val _lockOnLaunch = MutableStateFlow(AppLockManager.isLockOnLaunch(appContext))
+    val lockOnLaunch: StateFlow<Boolean> = _lockOnLaunch.asStateFlow()
+
+    private val _lockOnDelete = MutableStateFlow(AppLockManager.isLockOnDelete(appContext))
+    val lockOnDelete: StateFlow<Boolean> = _lockOnDelete.asStateFlow()
+
+    private val _vaultFiles = MutableStateFlow<List<File>>(AppLockManager.listVaultFiles(appContext))
+    val vaultFiles: StateFlow<List<File>> = _vaultFiles.asStateFlow()
+
     private val _manualOverrides = MutableStateFlow<Map<String, String>>(emptyMap())
 
     private var scanner: FileScanner? = null
+    private var cancelCompressionFn: (() -> Unit)? = null
+
+    fun clearStatusMessage() {
+        _statusMessage.value = null
+    }
 
     fun toggleLanguage() {
         _language.value = if (_language.value == AppLanguage.AR) AppLanguage.EN else AppLanguage.AR
@@ -135,10 +197,6 @@ class OrganizerViewModel : ViewModel() {
         _destinationRoot.value = path
     }
 
-    fun setFolderStructure(structure: FolderStructure) {
-        _folderStructure.value = structure
-    }
-
     fun setKeepRule(rule: KeepRule) {
         _keepRule.value = rule
         recomputeDuplicates()
@@ -160,19 +218,38 @@ class OrganizerViewModel : ViewModel() {
 
     fun startScan() {
         val roots = _activeFolders.value.map { File(it) }
-        if (roots.isEmpty()) return
-
         val engine = FileScanner(_exclusions.value)
         scanner = engine
         _scanState.value = ScanState.SCANNING
+        _statusMessage.value = null
 
         viewModelScope.launch {
-            val found = withContext(Dispatchers.IO) {
-                engine.scan(roots) { progress ->
-                    _scanProgress.value = progress
-                }
+            val exclSet = _exclusions.value.map { it.lowercase() }.toSet()
+            val directFiles = withContext(Dispatchers.IO) {
+                if (roots.isNotEmpty()) {
+                    engine.scan(roots) { progress ->
+                        _scanProgress.value = progress
+                    }
+                } else emptyList()
             }
+
             if (_scanState.value == ScanState.CANCELLED) return@launch
+
+            // Merge with MediaStore discovery so photos, videos, and audio are found even without All-Files permission
+            val mediaFiles = withContext(Dispatchers.IO) {
+                MediaStoreScanner.queryMediaFiles(appContext, exclSet)
+            }
+
+            val mergedMap = LinkedHashMap<String, FileRecord>()
+            directFiles.forEach { mergedMap[it.path] = it }
+            mediaFiles.forEach { mergedMap.putIfAbsent(it.path, it) }
+            val found = mergedMap.values.toList()
+
+            _scanProgress.value = _scanProgress.value.copy(
+                scannedFiles = found.size,
+                totalBytes = found.sumOf { it.sizeBytes },
+                currentPath = ""
+            )
 
             _files.value = found
             val dups = withContext(Dispatchers.IO) {
@@ -182,6 +259,7 @@ class OrganizerViewModel : ViewModel() {
 
             val qReports = withContext(Dispatchers.IO) {
                 found.filter { it.category == FileCategory.IMAGES }
+                    .take(120)
                     .mapNotNull { ImageQualityAnalyzer.inspectAndroidImage(it) }
             }
             _qualityReports.value = qReports
@@ -194,6 +272,14 @@ class OrganizerViewModel : ViewModel() {
                 deletionMode = _deletionMode.value
             )
             _scanState.value = ScanState.COMPLETED
+
+            if (found.isEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !Environment.isExternalStorageManager()) {
+                _statusMessage.value = if (_language.value == AppLanguage.AR) {
+                    "لم يتم العثور على ملفات. فعّل صلاحية «الوصول لجميع الملفات» بالأعلى أولاً."
+                } else {
+                    "No files discovered yet. Grant All Files Access above first."
+                }
+            }
         }
     }
 
@@ -254,8 +340,9 @@ class OrganizerViewModel : ViewModel() {
             }
             _logs.value = newLogs + _logs.value
             if (!isDryRun) {
-                val executedSourcePaths = newLogs.filter { it.status != "Failed" }.map { it.sourcePath }.toSet()
+                val executedSourcePaths = newLogs.filter { !it.status.startsWith("Failed") }.map { it.sourcePath }.toSet()
                 _actions.value = _actions.value.filterNot { it.approved && it.sourcePath in executedSourcePaths }
+                _files.value = _files.value.filterNot { it.path in executedSourcePaths }
             }
         }
     }
@@ -268,6 +355,116 @@ class OrganizerViewModel : ViewModel() {
                     if (it.id == entry.id) it.copy(rolledBack = true, status = "Rolled Back") else it
                 }
             }
+        }
+    }
+
+    // --- Video Compression ---
+
+    fun selectVideoForCompression(uri: Uri, displayName: String) {
+        _selectedVideoUri.value = uri
+        _selectedVideoName.value = displayName
+        _compressionResult.value = null
+        _compressionError.value = null
+        val (size, _) = VideoCompressor.probeVideoSizeAndDuration(appContext, uri)
+        _selectedVideoSize.value = size
+    }
+
+    fun selectScannedVideo(record: FileRecord) {
+        selectVideoForCompression(Uri.fromFile(File(record.path)), record.name)
+    }
+
+    fun setCompressionPreset(preset: VideoCompressionPreset) {
+        _compressionPreset.value = preset
+    }
+
+    fun setRemoveAudio(remove: Boolean) {
+        _removeAudio.value = remove
+    }
+
+    fun startVideoCompression() {
+        val uri = _selectedVideoUri.value ?: return
+        val name = _selectedVideoName.value.ifEmpty { "video.mp4" }
+        _isCompressing.value = true
+        _compressionProgress.value = 0
+        _compressionResult.value = null
+        _compressionError.value = null
+
+        cancelCompressionFn = VideoCompressor.compress(
+            context = appContext,
+            inputUri = uri,
+            inputName = name,
+            preset = _compressionPreset.value,
+            removeAudio = _removeAudio.value,
+            onProgress = { pct -> _compressionProgress.value = pct },
+            onSuccess = { res ->
+                _isCompressing.value = false
+                _compressionProgress.value = 100
+                _compressionResult.value = res
+            },
+            onError = { err ->
+                _isCompressing.value = false
+                _compressionError.value = err
+            }
+        )
+    }
+
+    fun cancelVideoCompression() {
+        cancelCompressionFn?.invoke()
+        cancelCompressionFn = null
+        _isCompressing.value = false
+        _compressionProgress.value = 0
+    }
+
+    // --- App PIN Lock & Private Vault ---
+
+    fun savePin(pin: String): Boolean {
+        val ok = AppLockManager.setPin(appContext, pin)
+        _hasPin.value = AppLockManager.hasPin(appContext)
+        return ok
+    }
+
+    fun disablePin() {
+        AppLockManager.clearPin(appContext)
+        _hasPin.value = false
+        _lockOnLaunch.value = false
+        _lockOnDelete.value = false
+        _isLocked.value = false
+    }
+
+    fun unlockWithPin(pin: String): Boolean {
+        val ok = AppLockManager.verifyPin(appContext, pin)
+        if (ok) _isLocked.value = false
+        return ok
+    }
+
+    fun verifyActionPin(pin: String): Boolean = AppLockManager.verifyPin(appContext, pin)
+
+    fun lockNow() {
+        if (_hasPin.value) _isLocked.value = true
+    }
+
+    fun toggleLockOnLaunch(enabled: Boolean) {
+        AppLockManager.setLockOnLaunch(appContext, enabled)
+        _lockOnLaunch.value = enabled
+    }
+
+    fun toggleLockOnDelete(enabled: Boolean) {
+        AppLockManager.setLockOnDelete(appContext, enabled)
+        _lockOnDelete.value = enabled
+    }
+
+    fun moveFileToVault(record: FileRecord): Boolean {
+        val moved = AppLockManager.moveToVault(appContext, record.path) ?: return false
+        _files.value = _files.value.filterNot { it.id == record.id }
+        _vaultFiles.value = AppLockManager.listVaultFiles(appContext)
+        return moved.exists()
+    }
+
+    fun restoreFromVault(vaultFile: File) {
+        val restoreDir = File(externalRoot, "Download/MasarRestored")
+        val restored = AppLockManager.restoreFromVault(vaultFile, restoreDir)
+        if (restored != null) {
+            _vaultFiles.value = AppLockManager.listVaultFiles(appContext)
         }
     }
 }

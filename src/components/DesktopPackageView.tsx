@@ -25,15 +25,15 @@ interface DesktopPackageViewProps {
 
 export const DesktopPackageView: React.FC<DesktopPackageViewProps> = ({ lang }) => {
   const t = UI_COPY[lang];
-  const [targetPlatform, setTargetPlatform] = useState<'windows' | 'android'>('windows');
+  const [targetPlatform, setTargetPlatform] = useState<'windows' | 'android'>('android');
 
   const windowsFiles = useMemo(() => getDesktopProjectFiles(), []);
   const androidFiles = useMemo(() => getAndroidProjectFiles(), []);
   const projectFiles = targetPlatform === 'windows' ? windowsFiles : androidFiles;
 
   const [selectedPath, setSelectedPath] = useState<string>(
-    windowsFiles.find((f) => f.path === 'app/ui/main_window.py')?.path ??
-      windowsFiles[0]?.path ??
+    androidFiles.find((f) => f.path.endsWith('MainActivity.kt'))?.path ??
+      androidFiles[0]?.path ??
       '',
   );
   const [copiedPath, setCopiedPath] = useState<string | null>(null);

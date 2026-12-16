@@ -2,10 +2,13 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckSquare,
   CopyCheck,
+  Film,
   FolderKanban,
   HardDrive,
   Image as ImageIcon,
   Languages,
+  Lock,
+  LockOpen,
   Menu,
   Moon,
   Package,
@@ -35,7 +38,7 @@ import {
   createVirtualDriveSnapshot,
 } from './data/virtualDrives';
 import { classifyExtension, isPathExcluded } from './engine/classifier';
-import { detectDuplicates } from './engine/deduplicator';
+import { detectDuplicates, sha256FromBytes } from './engine/deduplicator';
 import { inspectSingleImage } from './engine/imageQuality';
 import {
   buildActionPlan,
@@ -49,8 +52,10 @@ import { DuplicatesView } from './components/DuplicatesView';
 import { ImageQualityView } from './components/ImageQualityView';
 import { ApprovalQueueView } from './components/ApprovalQueueView';
 import { DesktopPackageView } from './components/DesktopPackageView';
+import { VideoCompressorView } from './components/VideoCompressorView';
+import { AppLockView } from './components/AppLockView';
 
-type NavView = 'scan' | 'categories' | 'duplicates' | 'quality' | 'queue' | 'desktop';
+type NavView = 'scan' | 'categories' | 'duplicates' | 'quality' | 'compress' | 'lock' | 'queue' | 'desktop';
 
 const DEFAULT_THRESHOLDS: QualityThresholds = {
   minWidth: 640,
@@ -84,6 +89,20 @@ export default function App() {
 
   const [actions, setActions] = useState<PlannedAction[]>([]);
   const [logs, setLogs] = useState<ExecutionLogEntry[]>([]);
+
+  const [pinHash, setPinHash] = useState<string | null>(() => localStorage.getItem('masar_pin_hash'));
+  const [lockOnLaunch, setLockOnLaunch] = useState<boolean>(
+    () => localStorage.getItem('masar_lock_launch') === 'true',
+  );
+  const [lockOnDelete, setLockOnDelete] = useState<boolean>(
+    () => localStorage.getItem('masar_lock_delete') === 'true',
+  );
+  const [isLocked, setIsLocked] = useState<boolean>(
+    () => Boolean(localStorage.getItem('masar_pin_hash')) && localStorage.getItem('masar_lock_launch') === 'true',
+  );
+  const [unlockPinInput, setUnlockPinInput] = useState('');
+  const [unlockPinError, setUnlockPinError] = useState(false);
+  const [vaultFiles, setVaultFiles] = useState<ScannedFile[]>([]);
 
   const [scanStatus, setScanStatus] = useState<ScanStatus>('idle');
   const [scanStats, setScanStats] = useState<ScanStats>({
@@ -448,6 +467,48 @@ export default function App() {
     }
   };
 
+  const handleSavePin = async (pin: string) => {
+    const bytes = new TextEncoder().encode(`MasarVault::2026::${pin.trim()}`);
+    const digest = await sha256FromBytes(bytes);
+    localStorage.setItem('masar_pin_hash', digest);
+    setPinHash(digest);
+  };
+
+  const handleRemovePin = () => {
+    localStorage.removeItem('masar_pin_hash');
+    localStorage.removeItem('masar_lock_launch');
+    localStorage.removeItem('masar_lock_delete');
+    setPinHash(null);
+    setLockOnLaunch(false);
+    setLockOnDelete(false);
+    setIsLocked(false);
+  };
+
+  const handleUnlockAttempt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pinHash) {
+      setIsLocked(false);
+      return;
+    }
+    const bytes = new TextEncoder().encode(`MasarVault::2026::${unlockPinInput.trim()}`);
+    const digest = await sha256FromBytes(bytes);
+    if (digest === pinHash) {
+      setIsLocked(false);
+      setUnlockPinInput('');
+      setUnlockPinError(false);
+    } else {
+      setUnlockPinError(true);
+      setUnlockPinInput('');
+    }
+  };
+
+  const handleRestoreFromVault = (fileId: string) => {
+    const target = vaultFiles.find((f) => f.id === fileId);
+    if (!target) return;
+    setVaultFiles((prev) => prev.filter((f) => f.id !== fileId));
+    setScannedFiles((prev) => [target, ...prev]);
+  };
+
   const t = UI_COPY[lang];
   const flaggedImageCount = qualityReports.filter((r) => r.isFlagged).length;
   const duplicateCandidateCount = duplicates.reduce((acc, g) => acc + g.candidates.length, 0);
@@ -463,11 +524,64 @@ export default function App() {
     { id: 'categories', label: t.nav.categories, count: scannedFiles.length, icon: FolderKanban },
     { id: 'duplicates', label: t.nav.duplicates, count: duplicateCandidateCount, icon: CopyCheck },
     { id: 'quality', label: t.nav.quality, count: flaggedImageCount, icon: ImageIcon },
+    { id: 'compress', label: t.nav.compress, icon: Film },
+    { id: 'lock', label: t.nav.lock, count: vaultFiles.length > 0 ? vaultFiles.length : undefined, icon: Lock },
     { id: 'queue', label: t.nav.queue, count: pendingActionCount, icon: CheckSquare },
     { id: 'desktop', label: t.nav.desktop, icon: Package },
   ];
 
   const activeNavLabel = navItems.find((n) => n.id === activeView)?.label ?? t.nav.scan;
+
+  if (isLocked && pinHash) {
+    return (
+      <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+        <form
+          onSubmit={(e) => void handleUnlockAttempt(e)}
+          className="w-full max-w-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-sm"
+        >
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 rounded-lg bg-blue-600/10 text-blue-600 dark:text-blue-400">
+              <Lock className="w-6 h-6" />
+            </div>
+            <div>
+              <h1 className="text-lg font-semibold">{t.brand}</h1>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {lang === 'ar' ? 'التطبيق مقفول بالرمز السري' : 'App Locked with PIN'}
+              </p>
+            </div>
+          </div>
+
+          <input
+            type="password"
+            inputMode="numeric"
+            maxLength={8}
+            value={unlockPinInput}
+            onChange={(e) => {
+              setUnlockPinInput(e.target.value.replace(/\D/g, ''));
+              setUnlockPinError(false);
+            }}
+            placeholder={lang === 'ar' ? 'أدخل الرمز السري (PIN)' : 'Enter PIN'}
+            className="w-full px-3 py-2 text-sm font-mono rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950"
+            autoFocus
+          />
+
+          {unlockPinError && (
+            <p className="text-xs text-red-600 dark:text-red-400">
+              {lang === 'ar' ? 'الرمز السري غير صحيح' : 'Incorrect PIN'}
+            </p>
+          )}
+
+          <button
+            type="submit"
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
+          >
+            <LockOpen className="w-4 h-4" />
+            <span>{lang === 'ar' ? 'فتح التطبيق' : 'Unlock'}</span>
+          </button>
+        </form>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex">
@@ -712,6 +826,30 @@ export default function App() {
                 void handleReanalyzeImages();
               }}
               analyzing={analyzingImages}
+            />
+          )}
+
+          {activeView === 'compress' && <VideoCompressorView lang={lang} />}
+
+          {activeView === 'lock' && (
+            <AppLockView
+              lang={lang}
+              hasPin={Boolean(pinHash)}
+              lockOnLaunch={lockOnLaunch}
+              lockOnDelete={lockOnDelete}
+              vaultFiles={vaultFiles}
+              onSavePin={handleSavePin}
+              onRemovePin={handleRemovePin}
+              onToggleLockOnLaunch={(enabled) => {
+                localStorage.setItem('masar_lock_launch', String(enabled));
+                setLockOnLaunch(enabled);
+              }}
+              onToggleLockOnDelete={(enabled) => {
+                localStorage.setItem('masar_lock_delete', String(enabled));
+                setLockOnDelete(enabled);
+              }}
+              onLockNow={() => setIsLocked(true)}
+              onRestoreFromVault={handleRestoreFromVault}
             />
           )}
 

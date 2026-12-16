@@ -1,6 +1,7 @@
 package com.masar.organizer
 
 import com.masar.organizer.core.ActionExecutor
+import com.masar.organizer.core.AppLockManager
 import com.masar.organizer.core.Classifier
 import com.masar.organizer.core.Deduplicator
 import com.masar.organizer.core.DeletionMode
@@ -10,6 +11,7 @@ import com.masar.organizer.core.FileScanner
 import com.masar.organizer.core.FolderStructure
 import com.masar.organizer.core.ImageQualityAnalyzer
 import com.masar.organizer.core.KeepRule
+import com.masar.organizer.core.VideoCompressionPreset
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -144,5 +146,19 @@ class OrganizerCoreTest {
         assertTrue(ActionExecutor.rollback(liveLogs[0]))
         assertTrue(doc.exists())
         assertFalse(File(liveLogs[0].targetPath).exists())
+    }
+
+    @Test
+    fun pinHashingAndVideoPresetsWork() {
+        val h1 = AppLockManager.hashPin("1234")
+        val h2 = AppLockManager.hashPin("1234")
+        val h3 = AppLockManager.hashPin("9999")
+        assertEquals(64, h1.length)
+        assertEquals(h1, h2)
+        assertFalse(h1 == h3)
+
+        assertEquals(720, VideoCompressionPreset.BALANCED_720P.targetHeight)
+        assertEquals(480, VideoCompressionPreset.COMPACT_480P.targetHeight)
+        assertEquals(360, VideoCompressionPreset.TINY_360P.targetHeight)
     }
 }

@@ -9,6 +9,8 @@ export const UI_COPY: Record<
       categories: string;
       duplicates: string;
       quality: string;
+      compress: string;
+      lock: string;
       queue: string;
       desktop: string;
     };
@@ -154,8 +156,10 @@ export const UI_COPY: Record<
       categories: 'Classification',
       duplicates: 'Duplicates',
       quality: 'Image Quality',
+      compress: 'Video Compressor',
+      lock: 'App Lock & Vault',
       queue: 'Approval & Log',
-      desktop: 'Desktop App & Tests',
+      desktop: 'Android APK & Desktop',
     },
     controls: {
       language: 'العربية',
@@ -310,8 +314,10 @@ export const UI_COPY: Record<
       categories: 'التصنيف الذكي',
       duplicates: 'الملفات المكررة',
       quality: 'جودة الصور',
+      compress: 'ضغط الفيديو',
+      lock: 'القفل والخزنة',
       queue: 'الموافقة والسجل',
-      desktop: 'تطبيق ويندوز والاختبارات',
+      desktop: 'حزمة APK وسطح المكتب',
     },
     controls: {
       language: 'English',
