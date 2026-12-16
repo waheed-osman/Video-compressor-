@@ -1,4 +1,4 @@
-// Pure TypeScript ZIP builder (STORE mode + CRC-32) for exporting /desktop-app/
+// Pure TypeScript ZIP builder (STORE mode + CRC-32) for exporting /desktop-app/ and /android-app/
 
 const rawDesktopFiles = import.meta.glob('/desktop-app/**/*', {
   query: '?raw',
@@ -12,16 +12,38 @@ const rawDesktopDotFiles = import.meta.glob('/desktop-app/.github/**/*', {
   eager: true,
 }) as Record<string, string>;
 
-export interface DesktopSourceFile {
+const rawAndroidFiles = import.meta.glob('/android-app/**/*', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+}) as Record<string, string>;
+
+const rawAndroidDotFiles = import.meta.glob('/android-app/.github/**/*', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+}) as Record<string, string>;
+
+export interface ProjectSourceFile {
   path: string;
   content: string;
 }
 
-export function getDesktopProjectFiles(): DesktopSourceFile[] {
+export function getDesktopProjectFiles(): ProjectSourceFile[] {
   return Object.entries({ ...rawDesktopFiles, ...rawDesktopDotFiles })
     .filter(([p]) => !p.includes('__pycache__') && !p.endsWith('.pyc'))
     .map(([p, content]) => ({
       path: p.replace(/^\/desktop-app\//, ''),
+      content,
+    }))
+    .sort((a, b) => a.path.localeCompare(b.path));
+}
+
+export function getAndroidProjectFiles(): ProjectSourceFile[] {
+  return Object.entries({ ...rawAndroidFiles, ...rawAndroidDotFiles })
+    .filter(([p]) => !p.includes('/build/') && !p.includes('/.gradle/'))
+    .map(([p, content]) => ({
+      path: p.replace(/^\/android-app\//, ''),
       content,
     }))
     .sort((a, b) => a.path.localeCompare(b.path));
@@ -47,25 +69,23 @@ function crc32(bytes: Uint8Array): number {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-export function buildDesktopProjectZipBlob(): Blob {
-  const files = getDesktopProjectFiles();
+function buildZipFromFiles(rootFolder: string, files: ProjectSourceFile[]): Blob {
   const encoder = new TextEncoder();
   const localParts: Uint8Array[] = [];
   const centralParts: Uint8Array[] = [];
   let offset = 0;
 
   for (const file of files) {
-    const nameBytes = encoder.encode(`masar-desktop-app/${file.path}`);
+    const nameBytes = encoder.encode(`${rootFolder}/${file.path}`);
     const dataBytes = encoder.encode(file.content);
     const crc = crc32(dataBytes);
 
-    // Local file header (30 bytes + name)
     const localHeader = new ArrayBuffer(30);
     const lv = new DataView(localHeader);
     lv.setUint32(0, 0x04034b50, true);
-    lv.setUint16(4, 20, true); // version needed
-    lv.setUint16(6, 0x0800, true); // UTF-8 flag
-    lv.setUint16(8, 0, true); // STORE compression
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, 0, true);
     lv.setUint16(10, 0, true);
     lv.setUint16(12, 0, true);
     lv.setUint32(14, crc, true);
@@ -80,7 +100,6 @@ export function buildDesktopProjectZipBlob(): Blob {
     localChunk.set(dataBytes, 30 + nameBytes.length);
     localParts.push(localChunk);
 
-    // Central directory header (46 bytes + name)
     const centralHeader = new ArrayBuffer(46);
     const cv = new DataView(centralHeader);
     cv.setUint32(0, 0x02014b50, true);
@@ -127,4 +146,12 @@ export function buildDesktopProjectZipBlob(): Blob {
     eocd,
   ];
   return new Blob(blobParts, { type: 'application/zip' });
+}
+
+export function buildDesktopProjectZipBlob(): Blob {
+  return buildZipFromFiles('masar-desktop-app', getDesktopProjectFiles());
+}
+
+export function buildAndroidProjectZipBlob(): Blob {
+  return buildZipFromFiles('masar-android-app', getAndroidProjectFiles());
 }
