@@ -1468,9 +1468,9 @@ private fun VideoCompressorScreen(vm: OrganizerViewModel, s: AppStrings) {
             item {
                 Text(s.scannedFoldersWithVideos, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             }
-            items(scannedVideoFolders, key = { it.first }) { entry ->
-                val folderPath = entry.first
-                val folderVideos = entry.second
+            items(scannedVideoFolders, key = { it.key }) { entry ->
+                val folderPath = entry.key
+                val folderVideos = entry.value
                 val folderSize = folderVideos.sumOf { it.sizeBytes }
                 Surface(
                     shape = RoundedCornerShape(10.dp),
