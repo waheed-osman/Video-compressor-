@@ -69,6 +69,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -88,6 +89,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.masar.organizer.core.Classifier
 import com.masar.organizer.core.DeletionMode
@@ -206,17 +210,27 @@ private fun ScanScreen(vm: OrganizerViewModel, s: AppStrings) {
     val progress by vm.scanProgress.collectAsState()
 
     var newExclusion by remember { mutableStateOf("") }
-    var hasAllFilesAccess by remember {
-        mutableStateOf(
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                Environment.isExternalStorageManager()
-            } else {
-                ContextCompat.checkSelfPermission(
-                    context,
-                    Manifest.permission.READ_EXTERNAL_STORAGE
-                ) == PackageManager.PERMISSION_GRANTED
+    fun checkStorageAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    var hasAllFilesAccess by remember { mutableStateOf(checkStorageAccess()) }
+    val lifecycleOwner = context as? LifecycleOwner
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasAllFilesAccess = checkStorageAccess()
             }
-        )
+        }
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose { lifecycleOwner?.lifecycle?.removeObserver(observer) }
     }
 
     val permLauncher = rememberLauncherForActivityResult(
@@ -266,11 +280,15 @@ private fun ScanScreen(vm: OrganizerViewModel, s: AppStrings) {
                         )
                         Button(onClick = {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                val intent = Intent(
+                                val appIntent = Intent(
                                     Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                                     Uri.parse("package:${context.packageName}")
                                 )
-                                context.startActivity(intent)
+                                runCatching { context.startActivity(appIntent) }
+                                    .onFailure {
+                                        val fallback = Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
+                                        runCatching { context.startActivity(fallback) }
+                                    }
                             } else {
                                 permLauncher.launch(
                                     arrayOf(
@@ -591,8 +609,10 @@ private fun QualityScreen(vm: OrganizerViewModel, s: AppStrings) {
         LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             items(visible, key = { it.file.id }) { rep ->
                 val bmp = remember(rep.file.path) {
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
-                    BitmapFactory.decodeFile(rep.file.path, opts)
+                    runCatching {
+                        val opts = BitmapFactory.Options().apply { inSampleSize = 4 }
+                        BitmapFactory.decodeFile(rep.file.path, opts)
+                    }.getOrNull()
                 }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
