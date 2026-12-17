@@ -30,13 +30,14 @@ interface BatchVideoItem {
   outputName: string | null;
   outputSize: number;
   savedPct: number;
+  skippedLarger?: boolean;
   errorMsg: string | null;
 }
 
 const PRESETS: PresetOption[] = [
-  { id: '720p', maxHeight: 720, bitrate: 1_500_000, labelEn: 'Balanced · 720p (1.5 Mbps)', labelAr: 'متوازن · 720p (1.5 ميجابت)' },
-  { id: '480p', maxHeight: 480, bitrate: 800_000, labelEn: 'Compact · 480p (800 Kbps)', labelAr: 'مضغوط · 480p (800 كيلوبت)' },
-  { id: '360p', maxHeight: 360, bitrate: 420_000, labelEn: 'Maximum Save · 360p (420 Kbps)', labelAr: 'أقصى توفير · 360p (420 كيلوبت)' },
+  { id: '720p', maxHeight: 720, bitrate: 1_000_000, labelEn: 'Balanced · 720p', labelAr: 'متوازن · 720p' },
+  { id: '480p', maxHeight: 480, bitrate: 550_000, labelEn: 'Compact · 480p', labelAr: 'مضغوط · 480p' },
+  { id: '360p', maxHeight: 360, bitrate: 300_000, labelEn: 'Maximum Save · 360p', labelAr: 'أقصى توفير · 360p' },
 ];
 
 const VIDEO_EXT_RE = /\.(mp4|mkv|avi|mov|wmv|flv|webm|m4v|3gp)$/i;
@@ -218,6 +219,16 @@ export const VideoCompressorView: React.FC<VideoCompressorViewProps> = ({ lang }
         }
       }
 
+      const sourceTotalBps =
+        video.duration > 0 && Number.isFinite(video.duration)
+          ? Math.round((item.file.size * 8) / video.duration)
+          : 0;
+      const estVideoBps = sourceTotalBps > 0 ? Math.max(100_000, sourceTotalBps - 64_000) : preset.bitrate;
+      const targetVideoBps = Math.max(
+        110_000,
+        Math.min(preset.bitrate, Math.round(estVideoBps * 0.45)),
+      );
+
       const mimeCandidates = [
         'video/webm;codecs=vp9,opus',
         'video/webm;codecs=vp8,opus',
@@ -226,7 +237,8 @@ export const VideoCompressorView: React.FC<VideoCompressorViewProps> = ({ lang }
       const mimeType = mimeCandidates.find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
       recorder = new MediaRecorder(canvasStream, {
         ...(mimeType ? { mimeType } : {}),
-        videoBitsPerSecond: preset.bitrate,
+        videoBitsPerSecond: targetVideoBps,
+        audioBitsPerSecond: 64_000,
       });
 
       const chunks: BlobPart[] = [];
@@ -268,6 +280,26 @@ export const VideoCompressorView: React.FC<VideoCompressorViewProps> = ({ lang }
         return;
       }
 
+      if (blob.size >= item.file.size && item.file.size > 0) {
+        setQueue((prev) =>
+          prev.map((q) =>
+            q.id === item.id
+              ? {
+                  ...q,
+                  status: 'completed',
+                  progressPct: 100,
+                  outputUrl: null,
+                  outputName: null,
+                  outputSize: item.file.size,
+                  savedPct: 0,
+                  skippedLarger: true,
+                }
+              : q,
+          ),
+        );
+        return;
+      }
+
       const outUrl = URL.createObjectURL(blob);
       const savedPct =
         item.file.size > 0 ? Math.max(0, Math.round(((item.file.size - blob.size) / item.file.size) * 100)) : 0;
@@ -284,6 +316,7 @@ export const VideoCompressorView: React.FC<VideoCompressorViewProps> = ({ lang }
                 outputName: `${stem}_compressed_${preset.id}.webm`,
                 outputSize: blob.size,
                 savedPct,
+                skippedLarger: false,
               }
             : q,
         ),
@@ -544,7 +577,11 @@ export const VideoCompressorView: React.FC<VideoCompressorViewProps> = ({ lang }
                     {item.status === 'queued' && (isAr ? 'في الانتظار' : 'Queued')}
                     {item.status === 'compressing' && `${isAr ? 'جارٍ الضغط...' : 'Compressing...'} ${item.progressPct}%`}
                     {item.status === 'completed' &&
-                      `${isAr ? 'تم الضغط · توفير' : 'Done · Saved'} ${item.savedPct}% (${formatBytes(item.outputSize)})`}
+                      (item.skippedLarger
+                        ? isAr
+                          ? 'مضغوط مسبقاً بأقل حجم · تم الإبقاء على الأصل بدون زيادة'
+                          : 'Already compact · Original kept (prevented larger file)'
+                        : `${isAr ? 'تم الضغط · توفير' : 'Done · Saved'} ${item.savedPct}% (${formatBytes(item.outputSize)})`)}
                     {item.status === 'failed' && `${isAr ? 'فشل:' : 'Failed:'} ${item.errorMsg}`}
                     {item.status === 'cancelled' && (isAr ? 'أُلغي' : 'Cancelled')}
                   </div>

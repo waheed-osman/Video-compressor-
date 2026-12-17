@@ -698,7 +698,11 @@ private fun VideoCompressorScreen(vm: OrganizerViewModel, s: AppStrings) {
                 val statusLabel = when (item.status) {
                     VideoQueueStatus.QUEUED -> s.queuedLabel
                     VideoQueueStatus.COMPRESSING -> "${s.compressingLabel} ${item.progressPct}%"
-                    VideoQueueStatus.COMPLETED -> "${s.completedLabel} · -${item.result?.savedPercent ?: 0}%"
+                    VideoQueueStatus.COMPLETED -> if (item.result?.skippedBecauseLarger == true) {
+                        "${s.completedLabel} · 0%"
+                    } else {
+                        "${s.completedLabel} · -${item.result?.savedPercent ?: 0}%"
+                    }
                     VideoQueueStatus.FAILED -> "${s.failedLabel}: ${item.errorMessage.orEmpty()}"
                     VideoQueueStatus.CANCELLED -> s.cancelledLabel
                 }
@@ -766,8 +770,13 @@ private fun VideoCompressorScreen(vm: OrganizerViewModel, s: AppStrings) {
                         }
 
                         item.result?.let { res ->
+                            val summaryText = if (res.skippedBecauseLarger) {
+                                s.alreadyOptimalLabel
+                            } else {
+                                "${Classifier.formatBytes(res.originalBytes)} → ${Classifier.formatBytes(res.compressedBytes)} · ${s.outputSavedAt} ${res.outputPath}"
+                            }
                             Text(
-                                text = "${Classifier.formatBytes(res.originalBytes)} → ${Classifier.formatBytes(res.compressedBytes)} · ${s.outputSavedAt} ${res.outputPath}",
+                                text = summaryText,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontFamily = FontFamily.Monospace,
                                 maxLines = 2,

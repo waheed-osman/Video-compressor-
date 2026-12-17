@@ -46,6 +46,7 @@ data class AppStrings(
     val compressedSizeLabel: String,
     val savedLabel: String,
     val outputSavedAt: String,
+    val alreadyOptimalLabel: String,
     val emptyCompressQueueHint: String,
     val scannedFoldersWithVideos: String,
     // Clean & Sort (Duplicates + Low Quality)
@@ -140,6 +141,7 @@ object Translations {
         compressedSizeLabel = "Output",
         savedLabel = "Saved",
         outputSavedAt = "Saved:",
+        alreadyOptimalLabel = "Already compact · Original kept (prevented larger size)",
         emptyCompressQueueHint = "Pick one or more videos or an entire folder to preview thumbnails and compress in the background.",
         scannedFoldersWithVideos = "Phone Video Folders",
         masterCopy = "Keep",
@@ -238,6 +240,7 @@ object Translations {
         compressedSizeLabel = "المضغوط",
         savedLabel = "التوفير",
         outputSavedAt = "تم الحفظ:",
+        alreadyOptimalLabel = "مضغوط مسبقاً بأقل حجم · تم الإبقاء على الأصل بدون زيادة",
         emptyCompressQueueHint = "اختر عدة فيديوهات أو مجلداً كاملاً بالأعلى لعرض صورها المصغرة وضغطها في الخلفية.",
         scannedFoldersWithVideos = "مجلدات الفيديو على الهاتف",
         masterCopy = "الأصلي (حفظ)",

@@ -193,5 +193,27 @@ class OrganizerCoreTest {
         com.masar.organizer.core.VideoBatchManager.setMaxConcurrent(9)
         assertEquals(3, com.masar.organizer.core.VideoBatchManager.maxConcurrent.value)
         com.masar.organizer.core.VideoBatchManager.setMaxConcurrent(2)
+
+        // Smart target bitrate must NEVER inflate an already-compact 300 Kbps clip to 1.8 Mbps
+        val compactTarget = VideoCompressor.computeSmartTargetBitrateBps(
+            origBytes = 400_000L,
+            durationMs = 10_000L, // ~320 Kbps total
+            metadataBitrateBps = 320_000,
+            preset = VideoCompressionPreset.BALANCED_720P
+        )
+        assertTrue("Expected compact bitrate <= 200 Kbps, got $compactTarget", compactTarget <= 200_000)
+
+        // High-bitrate 4K clip (8 Mbps) should cap cleanly at preset ceiling (<= 1.1 Mbps)
+        val hdTarget = VideoCompressor.computeSmartTargetBitrateBps(
+            origBytes = 10_000_000L,
+            durationMs = 10_000L,
+            metadataBitrateBps = 8_000_000,
+            preset = VideoCompressionPreset.BALANCED_720P
+        )
+        assertTrue("Expected HD target <= 1.1 Mbps, got $hdTarget", hdTarget <= 1_100_000)
+
+        // Must never upscale 480p video to 720p, but must downscale 1080p to 720p
+        assertFalse(VideoCompressor.shouldDownscaleHeight(854, 480, 720))
+        assertTrue(VideoCompressor.shouldDownscaleHeight(1920, 1080, 720))
     }
 }

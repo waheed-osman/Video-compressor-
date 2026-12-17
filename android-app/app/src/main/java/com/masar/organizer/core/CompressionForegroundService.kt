@@ -490,11 +490,13 @@ class CompressionForegroundService : Service() {
         } else 0
 
         val ar = VideoBatchManager.isArabic
-        val title = if (ar) "اكتمل ضغط $doneCount فيديو" else "Compressed $doneCount video(s)"
-        val body = if (ar) {
-            "تم توفير $savedPct% من الحجم مع الاحتفاظ بالصوت الأصلي"
-        } else {
-            "Saved $savedPct% space with original audio preserved"
+        val shrunkCount = q.count { it.status == VideoQueueStatus.COMPLETED && it.result?.skippedBecauseLarger == false }
+        val title = if (ar) "اكتمل فحص وضغط $doneCount فيديو" else "Processed $doneCount video(s)"
+        val body = when {
+            shrunkCount == 0 && ar -> "الفيديوهات مضغوطة مسبقاً بأقل حجم — تم الإبقاء على الأصل"
+            shrunkCount == 0 -> "Videos already optimal — kept originals without size increase"
+            ar -> "تم ضغط $shrunkCount فيديو وتوفير $savedPct% مع الاحتفاظ بالصوت الأصلي"
+            else -> "Compressed $shrunkCount video(s), saved $savedPct% with original audio"
         }
 
         val openIntent = PendingIntent.getActivity(

@@ -2,6 +2,7 @@ package com.masar.organizer.core
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.media.MediaCodecInfo
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -13,6 +14,7 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
@@ -30,18 +32,20 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 enum class VideoCompressionPreset(
     val targetHeight: Int,
     val videoBitrateBps: Int,
+    val reductionRatio: Double,
     val labelEn: String,
     val labelAr: String
 ) {
-    BALANCED_720P(720, 1_800_000, "Balanced · 720p (1.8 Mbps)", "متوازن · 720p (1.8 ميجابت)"),
-    COMPACT_480P(480, 850_000, "Compact · 480p (850 Kbps)", "مضغوط · 480p (850 كيلوبت)"),
-    TINY_360P(360, 450_000, "Maximum Save · 360p (450 Kbps)", "أقصى توفير · 360p (450 كيلوبت)"),
-    ORIGINAL_BITRATE(0, 1_400_000, "Same Resolution · Low Bitrate", "نفس الدقة · تقليل البت ريت")
+    BALANCED_720P(720, 1_100_000, 0.50, "Balanced · 720p", "متوازن · 720p"),
+    COMPACT_480P(480, 600_000, 0.42, "Compact · 480p", "مضغوط · 480p"),
+    TINY_360P(360, 320_000, 0.35, "Maximum Save · 360p", "أقصى توفير · 360p"),
+    ORIGINAL_BITRATE(0, 850_000, 0.45, "Same Resolution · Smaller Size", "نفس الدقة · حجم أقل")
 }
 
 enum class VideoQueueStatus {
@@ -56,7 +60,8 @@ data class VideoProbeInfo(
     val sizeBytes: Long,
     val durationMs: Long,
     val width: Int,
-    val height: Int
+    val height: Int,
+    val bitrateBps: Int = 0
 )
 
 data class VideoCompressionResult(
@@ -64,7 +69,8 @@ data class VideoCompressionResult(
     val originalBytes: Long,
     val compressedBytes: Long,
     val savedPercent: Int,
-    val durationMs: Long
+    val durationMs: Long,
+    val skippedBecauseLarger: Boolean = false
 )
 
 data class VideoQueueItem(
@@ -83,6 +89,50 @@ data class VideoQueueItem(
 )
 
 object VideoCompressor {
+
+    /**
+     * Computes a target video bitrate strictly lower than the source video bitrate
+     * so re-encoding never inflates already-compressed clips (e.g. WhatsApp/HEVC).
+     */
+    fun computeSmartTargetBitrateBps(
+        origBytes: Long,
+        durationMs: Long,
+        metadataBitrateBps: Int,
+        preset: VideoCompressionPreset
+    ): Int {
+        val bytesDerivedBps = if (origBytes > 0L && durationMs > 0L) {
+            (origBytes * 8_000L) / durationMs
+        } else 0L
+
+        val sourceTotalBps = when {
+            bytesDerivedBps > 0L && metadataBitrateBps > 0 -> min(bytesDerivedBps, metadataBitrateBps.toLong())
+            bytesDerivedBps > 0L -> bytesDerivedBps
+            metadataBitrateBps > 0 -> metadataBitrateBps.toLong()
+            else -> 0L
+        }
+
+        if (sourceTotalBps <= 0L) return preset.videoBitrateBps
+
+        // Subtract ~80 Kbps audio budget to estimate video-only stream bitrate
+        val estVideoBps = max(100_000L, sourceTotalBps - 80_000L)
+        val adaptiveCapBps = (estVideoBps * preset.reductionRatio).toLong()
+        return min(preset.videoBitrateBps.toLong(), adaptiveCapBps)
+            .coerceIn(110_000L, preset.videoBitrateBps.toLong())
+            .toInt()
+    }
+
+    /**
+     * Prevents upscaling smaller videos (e.g. 360p/480p -> 720p).
+     */
+    fun shouldDownscaleHeight(width: Int, height: Int, targetHeight: Int): Boolean {
+        if (targetHeight <= 0) return false
+        val shortEdge = when {
+            width > 0 && height > 0 -> min(width, height)
+            height > 0 -> height
+            else -> 0
+        }
+        return shortEdge <= 0 || shortEdge > targetHeight
+    }
 
     fun probeVideoMetadata(context: Context, uri: Uri): VideoProbeInfo {
         var size = 0L
@@ -109,15 +159,23 @@ object VideoCompressor {
         var duration = 0L
         var width = 0
         var height = 0
+        var bitrate = 0
         val retriever = MediaMetadataRetriever()
         runCatching {
             retriever.setDataSource(context, uri)
             duration = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
             width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
             height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toIntOrNull() ?: 0
         }
         runCatching { retriever.release() }
-        return VideoProbeInfo(sizeBytes = size, durationMs = duration, width = width, height = height)
+        return VideoProbeInfo(
+            sizeBytes = size,
+            durationMs = duration,
+            width = width,
+            height = height,
+            bitrateBps = bitrate
+        )
     }
 
     fun extractThumbnail(context: Context, uri: Uri, maxEdgePx: Int = 240): Bitmap? {
@@ -302,6 +360,13 @@ object VideoCompressor {
         val outputFile = resolveOutputFile(context, inputName, folderName)
         val probe = probeVideoMetadata(context, inputUri)
         val origBytes = probe.sizeBytes
+        val targetBitrateBps = computeSmartTargetBitrateBps(
+            origBytes = origBytes,
+            durationMs = probe.durationMs,
+            metadataBitrateBps = probe.bitrateBps,
+            preset = preset
+        )
+        val downscale = shouldDownscaleHeight(probe.width, probe.height, preset.targetHeight)
         val startedAt = System.currentTimeMillis()
         var cancelled = false
         var activeTransformer: Transformer? = null
@@ -310,7 +375,8 @@ object VideoCompressor {
             if (cancelled) return@post
 
             val videoSettings = VideoEncoderSettings.Builder()
-                .setBitrate(preset.videoBitrateBps)
+                .setBitrate(targetBitrateBps)
+                .setBitrateMode(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_VBR)
                 .build()
 
             val encoderFactory = DefaultEncoderFactory.Builder(context)
@@ -319,12 +385,31 @@ object VideoCompressor {
                 .build()
 
             val transformer = Transformer.Builder(context)
+                .setVideoMimeType(MimeTypes.VIDEO_H264)
                 .setEncoderFactory(encoderFactory)
                 .addListener(object : Transformer.Listener {
                     override fun onCompleted(composition: Composition, exportResult: ExportResult) {
                         if (cancelled) return
-                        registerInMediaStore(context, outputFile)
                         val compressedBytes = outputFile.length()
+
+                        // Strict anti-bloat guard: never keep an output larger than the original file
+                        if (origBytes > 0L && compressedBytes >= origBytes) {
+                            outputFile.delete()
+                            onProgress(100)
+                            onSuccess(
+                                VideoCompressionResult(
+                                    outputPath = "",
+                                    originalBytes = origBytes,
+                                    compressedBytes = origBytes,
+                                    savedPercent = 0,
+                                    durationMs = System.currentTimeMillis() - startedAt,
+                                    skippedBecauseLarger = true
+                                )
+                            )
+                            return
+                        }
+
+                        registerInMediaStore(context, outputFile)
                         val saved = if (origBytes > 0L) {
                             (((origBytes - compressedBytes).toDouble() / origBytes.toDouble()) * 100.0)
                                 .toInt()
@@ -337,7 +422,8 @@ object VideoCompressor {
                                 originalBytes = origBytes,
                                 compressedBytes = compressedBytes,
                                 savedPercent = saved,
-                                durationMs = System.currentTimeMillis() - startedAt
+                                durationMs = System.currentTimeMillis() - startedAt,
+                                skippedBecauseLarger = false
                             )
                         )
                     }
@@ -356,7 +442,7 @@ object VideoCompressor {
 
             activeTransformer = transformer
 
-            val videoEffects = if (preset.targetHeight > 0) {
+            val videoEffects = if (downscale && preset.targetHeight > 0) {
                 listOf(Presentation.createForHeight(preset.targetHeight))
             } else {
                 emptyList()
