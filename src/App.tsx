@@ -65,9 +65,9 @@ const DEFAULT_THRESHOLDS: QualityThresholds = {
 };
 
 export default function App() {
-  const [lang, setLang] = useState<Language>('en');
+  const [lang, setLang] = useState<Language>('ar');
   const [theme, setTheme] = useState<ThemeMode>('dark');
-  const [activeView, setActiveView] = useState<NavView>('scan');
+  const [activeView, setActiveView] = useState<NavView>('compress');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [drives, setDrives] = useState<DriveVolume[]>(INITIAL_DRIVES);
@@ -520,17 +520,14 @@ export default function App() {
     count?: number;
     icon: React.ComponentType<{ className?: string }>;
   }[] = [
-    { id: 'scan', label: t.nav.scan, count: scannedFiles.length, icon: HardDrive },
-    { id: 'categories', label: t.nav.categories, count: scannedFiles.length, icon: FolderKanban },
+    { id: 'compress', label: t.nav.compress, icon: Film },
     { id: 'duplicates', label: t.nav.duplicates, count: duplicateCandidateCount, icon: CopyCheck },
     { id: 'quality', label: t.nav.quality, count: flaggedImageCount, icon: ImageIcon },
-    { id: 'compress', label: t.nav.compress, icon: Film },
     { id: 'lock', label: t.nav.lock, count: vaultFiles.length > 0 ? vaultFiles.length : undefined, icon: Lock },
-    { id: 'queue', label: t.nav.queue, count: pendingActionCount, icon: CheckSquare },
     { id: 'desktop', label: t.nav.desktop, icon: Package },
   ];
 
-  const activeNavLabel = navItems.find((n) => n.id === activeView)?.label ?? t.nav.scan;
+  const activeNavLabel = navItems.find((n) => n.id === activeView)?.label ?? t.nav.compress;
 
   if (isLocked && pinHash) {
     return (

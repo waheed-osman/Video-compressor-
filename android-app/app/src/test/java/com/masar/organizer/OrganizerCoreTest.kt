@@ -187,5 +187,11 @@ class OrganizerCoreTest {
         val simGroups = Deduplicator.findSimilarGroups(listOf(vOrig, vCopy), emptySet())
         assertEquals(1, simGroups.size)
         assertEquals(DuplicateMatchKind.SIMILAR_NAME, simGroups[0].matchKind)
+
+        // VideoBatchManager defaults & bounds
+        assertTrue(com.masar.organizer.core.VideoBatchManager.keepOriginalAudio.value)
+        com.masar.organizer.core.VideoBatchManager.setMaxConcurrent(9)
+        assertEquals(3, com.masar.organizer.core.VideoBatchManager.maxConcurrent.value)
+        com.masar.organizer.core.VideoBatchManager.setMaxConcurrent(2)
     }
 }
