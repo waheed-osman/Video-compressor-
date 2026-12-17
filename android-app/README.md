@@ -1,13 +1,11 @@
-# Masar Smart File Organizer — Android APK Edition
+# Masar Video Compressor & Phone Cleaner — Android APK
 
-Native Android edition built with **Kotlin + Jetpack Compose + Material 3**, mirroring the full safety architecture of the Windows desktop edition:
+Native Android mobile app built with **Kotlin + Jetpack Compose + Material 3 + Media3**:
 
+- **Background Batch Video Compressor**: Compress multiple videos or entire folders simultaneously while preserving original audio, with thumbnails, duration, live notification progress, and WakeLock support when minimized or screen-locked
+- **Duplicates, Similarity & Quality Sorter**: Detect exact SHA-256 duplicates, visually/name-similar files (`dHash`), and low-quality photos/videos with thumbnails and 1-tap safe move to `.MasarTrash`
+- **PIN App Lock & Private Vault**: Protect the app or deletion actions with a PIN and hide sensitive media inside `.MasarVault` (`.nomedia`)
 - Bilingual **Arabic (RTL)** / **English (LTR)** and **Dark / Light** theme toggle
-- Phone storage & folder scanning (`Download`, `DCIM`, `Pictures`, `Documents`, `Movies`, `Music`, or custom folder picker) with protected exclusions (`Android/data`, `Android/obb`, `.thumbnails`, `.MasarTrash`)
-- Coroutine background scanning with **Pause / Resume / Cancel**
-- Two-stage exact byte size + **SHA-256** duplicate detection & Keep Rules
-- Native `BitmapFactory` resolution + **Laplacian variance** blur detection
-- **Dry-Run Mode ON by default**, safe `.MasarTrash` folder deletion default, **Zero Unapproved Actions** approval queue, and Move **Undo / Rollback**
 
 ## Building the APK on GitHub Actions
 

@@ -1,10 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  CheckSquare,
   CopyCheck,
   Film,
-  FolderKanban,
-  HardDrive,
   Image as ImageIcon,
   Languages,
   Lock,
@@ -12,7 +9,6 @@ import {
   Menu,
   Moon,
   Package,
-  Play,
   Sun,
   X,
 } from 'lucide-react';
@@ -72,10 +68,10 @@ export default function App() {
 
   const [drives, setDrives] = useState<DriveVolume[]>(INITIAL_DRIVES);
   const [exclusions, setExclusions] = useState<string[]>(DEFAULT_EXCLUSIONS);
-  const [destinationRoot, setDestinationRoot] = useState('H:\\Organized_Library');
+  const [destinationRoot, setDestinationRoot] = useState('/storage/emulated/0/MasarOrganized');
   const [folderStructure, setFolderStructure] = useState<FolderStructure>('category');
   const [keepRule, setKeepRule] = useState<KeepRule>('oldest');
-  const [preferredPath, setPreferredPath] = useState('G:\\');
+  const [preferredPath, setPreferredPath] = useState('/storage/emulated/0/DCIM');
   const [manualOverrides, setManualOverrides] = useState<Record<string, string>>({});
   const [thresholds, setThresholds] = useState<QualityThresholds>(DEFAULT_THRESHOLDS);
 
@@ -512,7 +508,6 @@ export default function App() {
   const t = UI_COPY[lang];
   const flaggedImageCount = qualityReports.filter((r) => r.isFlagged).length;
   const duplicateCandidateCount = duplicates.reduce((acc, g) => acc + g.candidates.length, 0);
-  const pendingActionCount = actions.filter((a) => !a.rejected).length;
 
   const navItems: {
     id: NavView;
@@ -706,34 +701,20 @@ export default function App() {
           </div>
 
           <div className="hidden md:flex items-center gap-3 text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-            <span>{dryRun ? t.controls.dryRunOn : t.controls.dryRunOff}</span>
+            <span>{t.controls.dryRunOn}</span>
             <span aria-hidden="true">·</span>
-            <span>{deletionMode === 'recycle_bin' ? t.queue.recycleBinDefault : t.queue.permanentDelete}</span>
+            <span>{t.queue.recycleBinDefault}</span>
           </div>
 
           <div className="shrink-0">
-            {activeView === 'queue' ? (
-              <button
-                type="button"
-                onClick={handleRebuildPlan}
-                className="px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {t.controls.buildActionPlan}
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveView('scan');
-                  handleStartVirtualScan();
-                }}
-                disabled={scanStatus === 'scanning' || scanStatus === 'paused'}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Play className="w-3.5 h-3.5" />
-                <span>{t.controls.startScan}</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={() => setActiveView('desktop')}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Package className="w-3.5 h-3.5" />
+              <span>{t.nav.desktop}</span>
+            </button>
           </div>
         </header>
 

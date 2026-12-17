@@ -6,15 +6,14 @@ import {
   Download,
   FileCode2,
   Play,
+  Smartphone,
   Terminal,
   XCircle,
 } from 'lucide-react';
 import { Language } from '../types/organizer';
 import {
   buildAndroidProjectZipBlob,
-  buildDesktopProjectZipBlob,
   getAndroidProjectFiles,
-  getDesktopProjectFiles,
 } from '../engine/zipExport';
 import { runVerificationSuite, TestCaseResult } from '../engine/selfTests';
 import { UI_COPY } from '../i18n/translations';
@@ -25,11 +24,9 @@ interface DesktopPackageViewProps {
 
 export const DesktopPackageView: React.FC<DesktopPackageViewProps> = ({ lang }) => {
   const t = UI_COPY[lang];
-  const [targetPlatform, setTargetPlatform] = useState<'windows' | 'android'>('android');
+  const isAr = lang === 'ar';
 
-  const windowsFiles = useMemo(() => getDesktopProjectFiles(), []);
   const androidFiles = useMemo(() => getAndroidProjectFiles(), []);
-  const projectFiles = targetPlatform === 'windows' ? windowsFiles : androidFiles;
 
   const [selectedPath, setSelectedPath] = useState<string>(
     androidFiles.find((f) => f.path.endsWith('MainActivity.kt'))?.path ??
@@ -40,30 +37,14 @@ export const DesktopPackageView: React.FC<DesktopPackageViewProps> = ({ lang }) 
   const [testResults, setTestResults] = useState<TestCaseResult[]>([]);
   const [runningTests, setRunningTests] = useState(false);
 
-  const selectedFile = projectFiles.find((f) => f.path === selectedPath) ?? projectFiles[0];
+  const selectedFile = androidFiles.find((f) => f.path === selectedPath) ?? androidFiles[0];
 
-  const handleSwitchPlatform = (platform: 'windows' | 'android') => {
-    setTargetPlatform(platform);
-    const list = platform === 'windows' ? windowsFiles : androidFiles;
-    const preferred =
-      platform === 'windows'
-        ? list.find((f) => f.path === 'app/ui/main_window.py')
-        : list.find((f) => f.path.endsWith('MainActivity.kt'));
-    setSelectedPath(preferred?.path ?? list[0]?.path ?? '');
-  };
-
-  const handleDownloadZip = () => {
-    const blob =
-      targetPlatform === 'windows'
-        ? buildDesktopProjectZipBlob()
-        : buildAndroidProjectZipBlob();
+  const handleDownloadAndroidZip = () => {
+    const blob = buildAndroidProjectZipBlob();
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download =
-      targetPlatform === 'windows'
-        ? 'masar-windows-desktop-app.zip'
-        : 'masar-android-apk-project.zip';
+    anchor.download = 'masar-android-apk-project.zip';
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
@@ -95,114 +76,60 @@ export const DesktopPackageView: React.FC<DesktopPackageViewProps> = ({ lang }) 
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3 shrink-0">
-          <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
-            <button
-              type="button"
-              onClick={() => handleSwitchPlatform('windows')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                targetPlatform === 'windows'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              Windows (.exe)
-            </button>
-            <button
-              type="button"
-              onClick={() => handleSwitchPlatform('android')}
-              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                targetPlatform === 'android'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-sm'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              Android (.apk)
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={handleDownloadZip}
-            className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Download className="w-4 h-4" />
-            <span>
-              {targetPlatform === 'windows'
-                ? t.controls.downloadDesktopZip
-                : lang === 'ar'
-                  ? 'تحميل مشروع أندرويد (.zip)'
-                  : 'Download Android APK Project (.zip)'}
-            </span>
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={handleDownloadAndroidZip}
+          className="inline-flex items-center gap-2 px-4 py-2.5 text-sm font-semibold rounded-lg bg-blue-600 text-white hover:bg-blue-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <Download className="w-4 h-4" />
+          <span>{t.controls.downloadDesktopZip}</span>
+        </button>
       </div>
 
-      {/* Stack + Build Commands */}
+      {/* Android Stack + GitHub APK Build Commands */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
-          <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            {targetPlatform === 'windows'
-              ? t.desktop.stackTitle
-              : lang === 'ar'
-                ? 'معمارية تطبيق أندرويد (Kotlin)'
-                : 'Android Mobile Stack'}
-          </h2>
-          {targetPlatform === 'windows' ? (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
-              <div className="py-2 flex justify-between gap-4">
-                <span className="font-medium text-slate-800 dark:text-slate-200">GUI & Threading</span>
-                <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                  Python 3.11+ · PySide6 (Qt 6 + QThreadPool + Qt.RightToLeft)
-                </span>
-              </div>
-              <div className="py-2 flex justify-between gap-4">
-                <span className="font-medium text-slate-800 dark:text-slate-200">Hashing Engine</span>
-                <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                  hashlib SHA-256 (64KB partial + 1MB chunked full)
-                </span>
-              </div>
-              <div className="py-2 flex justify-between gap-4">
-                <span className="font-medium text-slate-800 dark:text-slate-200">Image Sharpness</span>
-                <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                  OpenCV cv2.Laplacian + Pillow dimensions
-                </span>
-              </div>
-              <div className="py-2 flex justify-between gap-4">
-                <span className="font-medium text-slate-800 dark:text-slate-200">Recycle Bin & Packaging</span>
-                <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                  send2trash + PyInstaller (.exe) + pytest
-                </span>
-              </div>
+          <div className="flex items-center gap-2">
+            <Smartphone className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              {t.desktop.stackTitle}
+            </h2>
+          </div>
+
+          <div className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
+            <div className="py-2 flex justify-between gap-4">
+              <span className="font-medium text-slate-800 dark:text-slate-200">
+                {isAr ? 'واجهة الهاتف' : 'Mobile UI'}
+              </span>
+              <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                Kotlin 2.0 · Jetpack Compose Material 3 (RTL/LTR)
+              </span>
             </div>
-          ) : (
-            <div className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
-              <div className="py-2 flex justify-between gap-4">
-                <span className="font-medium text-slate-800 dark:text-slate-200">UI & RTL Support</span>
-                <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                  Kotlin 2.0 · Jetpack Compose Material 3 + LayoutDirection.Rtl
-                </span>
-              </div>
-              <div className="py-2 flex justify-between gap-4">
-                <span className="font-medium text-slate-800 dark:text-slate-200">Storage Access</span>
-                <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                  MANAGE_EXTERNAL_STORAGE + OpenDocumentTree
-                </span>
-              </div>
-              <div className="py-2 flex justify-between gap-4">
-                <span className="font-medium text-slate-800 dark:text-slate-200">Hashing & Quality</span>
-                <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                  MessageDigest SHA-256 + BitmapFactory Laplacian
-                </span>
-              </div>
-              <div className="py-2 flex justify-between gap-4">
-                <span className="font-medium text-slate-800 dark:text-slate-200">GitHub APK Build</span>
-                <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
-                  Gradle 8.7 + JUnit 4 + app-debug.apk artifact
-                </span>
-              </div>
+            <div className="py-2 flex justify-between gap-4">
+              <span className="font-medium text-slate-800 dark:text-slate-200">
+                {isAr ? 'ضغط الفيديو بالخلفية' : 'Background Compression'}
+              </span>
+              <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                Media3 Transformer (H.264) + ForegroundService + WakeLock
+              </span>
             </div>
-          )}
+            <div className="py-2 flex justify-between gap-4">
+              <span className="font-medium text-slate-800 dark:text-slate-200">
+                {isAr ? 'فرز الجودة والتشابه' : 'Quality & Similarity'}
+              </span>
+              <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                SHA-256 + dHash (8x8) + Laplacian + Bitrate
+              </span>
+            </div>
+            <div className="py-2 flex justify-between gap-4">
+              <span className="font-medium text-slate-800 dark:text-slate-200">
+                {isAr ? 'بناء APK على GitHub' : 'GitHub APK Build'}
+              </span>
+              <span className="font-mono text-xs text-slate-500 dark:text-slate-400">
+                Gradle 8.7 · MasarFileOrganizer-Android-APK
+              </span>
+            </div>
+          </div>
         </section>
 
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3">
@@ -212,27 +139,10 @@ export const DesktopPackageView: React.FC<DesktopPackageViewProps> = ({ lang }) 
               {t.desktop.setupTitle}
             </h2>
           </div>
-          {targetPlatform === 'windows' ? (
-            <pre
-              dir="ltr"
-              className="p-3.5 rounded-lg bg-slate-950 text-slate-100 font-mono text-xs overflow-x-auto leading-relaxed"
-            >{`python -m venv .venv
-.\\.venv\\Scripts\\Activate.ps1
-pip install -r requirements.txt
-
-# Run Desktop App
-python -m app.main
-
-# Run Automated Unit Tests
-python -m pytest -v tests/test_organizer.py
-
-# Build Standalone Windows .exe
-python -m PyInstaller --noconfirm --onefile --windowed --paths . --name "MasarFileOrganizer" app/main.py`}</pre>
-          ) : (
-            <pre
-              dir="ltr"
-              className="p-3.5 rounded-lg bg-slate-950 text-slate-100 font-mono text-xs overflow-x-auto leading-relaxed"
-            >{`# Build automatically on GitHub Actions:
+          <pre
+            dir="ltr"
+            className="p-3.5 rounded-lg bg-slate-950 text-slate-100 font-mono text-xs overflow-x-auto leading-relaxed"
+          >{`# Build APK automatically on GitHub Actions:
 # Push repo -> Actions -> "Build Masar Android APK"
 # Download artifact: MasarFileOrganizer-Android-APK (app-debug.apk)
 
@@ -240,11 +150,10 @@ python -m PyInstaller --noconfirm --onefile --windowed --paths . --name "MasarFi
 cd android-app
 gradle testDebugUnitTest --no-daemon
 gradle assembleDebug --no-daemon`}</pre>
-          )}
         </section>
       </div>
 
-      {/* Live Verification Test Runner */}
+      {/* Verification Test Runner */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
@@ -285,13 +194,13 @@ gradle assembleDebug --no-daemon`}</pre>
         )}
       </section>
 
-      {/* Complete Source Code Explorer */}
+      {/* Complete Android Source Code Explorer */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
           <div className="flex items-center gap-2">
             <FileCode2 className="w-4 h-4 text-blue-600 dark:text-blue-400" />
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              {targetPlatform === 'windows' ? '/desktop-app' : '/android-app'} ({projectFiles.length})
+              /android-app ({androidFiles.length})
             </h2>
           </div>
           {selectedFile && (
@@ -312,7 +221,7 @@ gradle assembleDebug --no-daemon`}</pre>
 
         <div className="grid grid-cols-1 lg:grid-cols-12" dir="ltr">
           <div className="lg:col-span-4 border-b lg:border-b-0 lg:border-r border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 max-h-[460px] overflow-y-auto">
-            {projectFiles.map((file) => (
+            {androidFiles.map((file) => (
               <button
                 key={file.path}
                 type="button"
